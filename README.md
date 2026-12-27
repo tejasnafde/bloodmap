@@ -68,6 +68,53 @@ In `learn`, let go of everything first. A control you do not touch for ten secon
 
 Start bloodmap before the game: many games look for controllers only once.
 
+### For scripts and agents
+
+```powershell
+.\bloodmap.exe doctor --json                  # is everything there, and does a virtual pad reach games?
+.\bloodmap.exe run --json --until-idle 10     # one JSON object on each line; ends when nothing moves
+.\bloodmap.exe record pad.rec --for 20        # what the pad sends, as a text file
+.\bloodmap.exe replay pad.rec --json          # what games would get from it, on any system
+.\bloodmap.exe replay pad.rec --to-driver     # the same on a virtual pad, read back through XInput
+.\bloodmap.exe learn --from pad.rec           # learn from a recording made with: learn --record pad.rec
+```
+
+No command waits for a key, except `learn --wait`. `run` and `show` go on until they are stopped, unless `--for` or `--until-idle` ends them.
+
+| Exit code | |
+|---|---|
+| 0 | All went well |
+| 1 | Something failed; the message says what |
+| 2 | Wrong command line |
+| 3 | No such pad is plugged in, or it cannot be opened |
+| 4 | The ViGEmBus driver does not work |
+| 5 | Another bloodmap is running |
+| 6 | The pad has no profile, or one with a mistake |
+| 7 | The virtual pad does not show up in XInput |
+
+Every JSON line has an `event`. `ms` counts from the start.
+
+| `event` | From | |
+|---|---|---|
+| `device` | `list`, `doctor` | A pad, its profile and `why` that one; `doctor` adds every control with its place in the report |
+| `found`, `gone` | `run` | A pad got or lost its virtual pad |
+| `report` | `run`, `show`, `replay` | `raw` bytes, the `pad` side, and the `xbox` side |
+| `sent` | `run`, `replay --to-driver` | A state the driver took |
+| `rumble` | `run` | A game asked for `strong` and `weak`, 0 to 255 |
+| `problem`, `driver_error` | `run`, `show` | What is wrong, in words |
+| `program`, `driver`, `xinput`, `verdict` | `doctor` | The checks; `verdict` comes last and has the exit code |
+| `end` | `list`, `show`, `run`, `replay` | The last line, with the `reason`: `time`, `idle`, `stopped`, `gone` or `done` |
+
+A recording is a text file with every control's place in the report, and each report that differs from the one before it. Windows does not give programs the report descriptor itself, so the file has what Windows made of it.
+
+`doctor` plugs in a virtual pad for a moment, unless bloodmap runs already.
+
+### Over SSH
+
+`scripts/dock.sh` copies a build to a Windows computer, runs one command there with a time limit, and prints the result. `BLOODMAP_HOST` and `BLOODMAP_HOME` choose the computer and the Windows profile.
+
+A program started over SSH runs in session 0, away from the desktop. It cannot show the tray icon.
+
 ### One program for both
 
 Windows marks a program as either a console program or a window program. Bloodmap is a console program, so that a terminal waits for its commands and shows what they print. Its manifest asks Windows not to open a console window for a double click. **That needs Windows 11 24H2 or later.** Older versions show a console window for a moment before the tray starts.
@@ -80,7 +127,7 @@ Windows marks a program as either a console program or a window program. Bloodma
 | `--wait` | `learn` keeps its window open at the end |
 | `--profiles FOLDER` | Where profiles are. Normally `%APPDATA%\bloodmap` |
 | `--verbose` | `run` prints rumble requests |
-| `--seconds N` | `run` and `show` stop by themselves |
+| `--for N`, `--until-idle N` | Stop after N seconds, or after N seconds without a change |
 
 ## The game sees two controllers
 

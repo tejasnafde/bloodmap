@@ -17,12 +17,25 @@ The pure tests run on any system. The Windows calls run only on Windows: CI (`.g
 |---|---|
 | `lib/remap` | Descriptors, layouts, profiles, mapping, learning, rumble bytes, driver requests. No FFI: keep it that way |
 | `lib/winpad` | `sys.blood` declares the Windows calls; `events.blood` waits; `pads.blood` finds, reads and writes pads; `bus.blood` talks to ViGEmBus; `desktop.blood` has the tray icon, its menu, the registry and starting programs |
+| `recordings` | What real pads sent, with the states games must get. CI replays them |
 | `apps/bloodmap` | The program. `run.blood` holds the pads for both `run` and the tray, `tray.blood` is the tray loop, `model.blood` decides what the tray shows |
 | `apps/fakepad` | A CI tool: plugs in a virtual DualShock 4 and checks what comes out through XInput |
 
 `tools/build.ps1` builds with the manifest. `tools/test-tray.ps1` tests the tray in CI; it writes to the real "Start with Windows" value.
 
 One thread does everything. It sleeps in `Waiter.wait` or `Waiter.wait_with_window` until a report, a rumble request, a device change or a stop arrives.
+
+## Debug loop
+
+No step needs a person, except pressing buttons once for a recording. Every command ends by itself, and the README lists the exit codes and the JSON.
+
+1. **Doctor.** `scripts/dock.sh doctor --json` copies the newest build that passed CI to the Windows laptop and runs it there. The last line is the verdict, and its exit code names the first broken step.
+2. **Record.** `scripts/dock.sh --keep --get pad.rec record pad.rec --for 30`. With somebody at the pad, `bloodmap learn --record pad.rec` records the answer to every question. Without anybody, use a file from `recordings`.
+3. **Replay.** `bloodmap replay pad.rec --json` shows raw, pad and Xbox side of every report, on any system. `learn --from pad.rec` repeats the learning. `replay --to-driver` on Windows also reads the result back through XInput.
+4. **Fix** the code or the profile, and keep the case: put the recording in `recordings`, run `tools/check-recordings.ps1 -Update`, and read the `.expected` file before you commit it.
+5. **CI** proves it: push, and read the `ok` and `FAIL` lines. Then go back to 1 with the new build.
+
+`dock.sh` works over SSH, in a session without a desktop. [Over SSH](README.md#over-ssh) says what that changes.
 
 ## Rules
 

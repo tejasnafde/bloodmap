@@ -26,7 +26,8 @@ pub fn driver_version() -> str needs { Devices } {
 priv fn instance_of(path: str) -> Option<str> {
     let end = path.find("#{") ?? 0
     if end < 5 { return .None }
-    .Some(path[4..end].replace("#", "\\"))
+    let name = path[4..end].clone()
+    .Some(name.replace("#", "\\").clone())
 }
 
 /// Whether the HidHide driver is installed. It can hide pads from games while bloodmap still sees them.

@@ -24,13 +24,18 @@ test "a recording survives being written and read" {
     assert back.reports[1].at == 16 && back.reports[1].bytes[2] == 129
 }
 
+priv fn is_good(text: str) -> bool {
+    let r = try parse_recording(text)
+    r is .Ok(_)
+}
+
 test "a damaged recording is an error with its line" {
-    assert parse_recording("") is .Err(_) && parse_recording("hello\n") is .Err(_)
+    assert !is_good("") && !is_good("hello\n")
     let head = "bloodmap recording 1\ndevice 0079:0006\n"
-    assert parse_recording("${head}end 5\n") is .Ok(_)
+    assert is_good("${head}end 5\n")
     for bad in ["", "report 5\nend 9\n", "report x 00\nend 9\n", "report 5 100\nend 9\n", "report 5 00\nreport 4 00\nend 9\n",
                 "report 5 00\nend 4\n", "control 0 8 33 0 1 00090001\nend 1\n", "control 0 8\nend 1\n", "wat 1\nend 1\n", "end 1\nend 2\n"] {
-        assert parse_recording("$head$bad") is .Err(_)
+        assert !is_good("$head$bad")
     }
 }
 
