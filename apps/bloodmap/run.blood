@@ -141,6 +141,7 @@ priv fn Runner.add(mut r: Runner, f: winpad.Found, move l: Loaded) needs { winpa
     let rumble = r.bus.watch_rumble(serial)
     let mapper = remap.Mapper.new(move layout, l.profile)
     say("$id ${f.name}: now a virtual Xbox controller (profile: ${l.from}$checked; real pad: $hidden; rumble: ${if motors == .None { "no" } else { "yes" }})")
+    if r.verbose && r.exclusive && !pad.is_exclusive { say("exclusive use failed with Windows error ${pad.exclusive_error}") }
     r.slots.push(Slot { name: "$id ${f.name}", pad: move pad, mapper: move mapper, motors, output_len, serial, rumble: move rumble, is_alive: true })
 }
 

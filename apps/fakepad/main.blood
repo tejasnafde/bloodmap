@@ -125,6 +125,25 @@ priv fn check(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.
     failures
 }
 
+/// Tries for exclusive use of a fresh pad several times, without bloodmap running.
+priv fn alone(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Clock, std.sys.Stdio } {
+    let .Some(serial) = bus.plug(.DualShock4) else { return 1 }
+    for i in 0..12u64 {
+        for f in winpad.find_pads() {
+            if f.is_xbox { continue }
+            let tried = winpad.open_pad(f, true)
+            if move tried is .Some(o) {
+                let winpad.Opened { pad, .. } = move o
+                std.sys.Stdio.eprintln("after ${i * 500} ms: exclusive ${pad.is_exclusive}, error ${pad.exclusive_error}")
+                pad.close()
+            }
+        }
+        sleep(500)
+    }
+    bus.unplug(serial)
+    0
+}
+
 /// Keeps a pad plugged in for a while: still, or with a new report 250 times a second.
 priv fn keep(bus: winpad.Bus, seconds: u64, moving: bool) -> u64 needs { winpad.Kernel, std.sys.Clock } {
     let .Some(serial) = bus.plug(.DualShock4) else { return 1 }
@@ -153,7 +172,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } {
             std.sys.Stdio.eprintln("the ViGEmBus driver was not found")
             return 1
         }
-        let failures = if args[0] == "check" { check(bus) } else { keep(bus, seconds, args[0] == "play") }
+        let failures = if args[0] == "check" { check(bus) } else if args[0] == "alone" { alone(bus) } else { keep(bus, seconds, args[0] == "play") }
         bus.close()
         if failures == 0 { 0 } else { 1 }
     }

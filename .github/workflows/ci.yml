@@ -84,7 +84,14 @@ jobs:
 
   driver:
     needs: windows
-    runs-on: windows-2025
+    # Windows Server has no driver for Xbox 360 pads, so XInput finds nothing there. Windows 11 has one, but
+    # GitHub offers it on ARM only, where the x64 program runs emulated. So Windows 11 checks what the
+    # program does, and the server measures it.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
       run:
@@ -123,9 +130,11 @@ jobs:
           out\bloodmap.exe stop
           $run.WaitForExit(5000) | Out-Null
           Get-Content look.log
+          out\fakepad.exe alone
           exit 0
 
       - name: Test with a fake pad
+        if: matrix.os == 'windows-11-arm'
         run: |
           $run = Start-Process out\bloodmap.exe -ArgumentList 'run', '--verbose', '--profiles', 'apps\fakepad\profiles' -PassThru -NoNewWindow -RedirectStandardOutput run.log -RedirectStandardError run.err
           Start-Sleep 2
@@ -139,6 +148,7 @@ jobs:
           exit $failed
 
       - name: Measure memory and processor time
+        if: always()
         run: |
           $run = Start-Process out\bloodmap.exe -ArgumentList 'run', '--profiles', 'apps\fakepad\profiles' -PassThru -NoNewWindow -RedirectStandardOutput run2.log
           function Measure-Run($name, $seconds) {

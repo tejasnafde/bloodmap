@@ -133,6 +133,8 @@ pub struct HidPad {
     pub path: str
     /// Whether other programs are kept from opening the pad.
     pub is_exclusive: bool
+    /// Windows' error number from trying to be the only one, or 0. 32 means that somebody else has it.
+    pub exclusive_error: u32
     /// Whether the pad accepts output reports.
     pub can_write: bool
     priv device: u64
@@ -150,6 +152,7 @@ pub fn open_pad(f: Found, exclusive: bool) -> Option<Opened> needs { Kernel, Hid
     let device = INVALID_HANDLE
     let is_exclusive = false
     let can_write = false
+    let exclusive_error: u32 = 0
     // Reading and writing, then reading only; alone, then shared.
     for alone in [true, false] {
         if alone && !exclusive { continue }
@@ -157,6 +160,7 @@ pub fn open_pad(f: Found, exclusive: bool) -> Option<Opened> needs { Kernel, Hid
             if device != INVALID_HANDLE { continue }
             let access: u32 = if write { 0xC000_0000 } else { 0x8000_0000 }
             device = Kernel.create_file(f.wide.view_of(), access, if alone { 0 } else { 3 }, .None, 3, 0x4000_0000, 0)
+            if alone { exclusive_error = if device == INVALID_HANDLE { Kernel.last_error() } else { 0 } }
             is_exclusive = alone
             can_write = write
         }
@@ -171,7 +175,7 @@ pub fn open_pad(f: Found, exclusive: bool) -> Option<Opened> needs { Kernel, Hid
         let _ = Kernel.close(device)
         return .None
     }
-    let pad = HidPad { path: f.path.clone(), is_exclusive, can_write, device, request, is_pending: false }
+    let pad = HidPad { path: f.path.clone(), is_exclusive, exclusive_error, can_write, device, request, is_pending: false }
     if !pad.start() {
         pad.close()
         return .None
