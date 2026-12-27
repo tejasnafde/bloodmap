@@ -17,7 +17,8 @@ Early work. **Nobody has played a game with it yet.** What was tried:
 | `learn` and `show` | The same fake pad, with a script in place of a person |
 | Descriptors, profiles, mapping, learning, driver requests | Unit tests |
 | The built in profile for 0079:0006 | `learn` on that real pad gave the same 20 controls. The rumble commands are **not verified** |
-| The tray | In CI on both Windows versions: starting, a second start, learning, pause, sleep and wake messages, start with Windows, quit. **Nobody has clicked the icon or put a computer to sleep with it yet** |
+| The tray | In CI on both Windows versions: starting, a second start, learning, pause, sleep and wake messages, start with Windows, quit. **Nobody has looked at the icon, clicked it, or put a computer to sleep with it yet** |
+| The commands for scripts | In CI with the fake pad, and `doctor`, `show`, `record` and `run` over SSH on that laptop with the real pad at rest |
 | A real game | **Not tried** |
 
 The Windows 11 machine in CI is an ARM one that emulates x64.
@@ -192,11 +193,13 @@ Measured in CI on x64 Windows Server 2025, over 20 seconds each, with the fake p
 
 | | Private memory | Working set | Processor time |
 |---|---|---|---|
-| No pad | 2.4 MB | 4.4 MB | none measured |
-| One pad, untouched | 3.4 MB | 4.7 MB | 0 to 16 ms |
-| One pad, stick moving all the time | 3.4 MB | 4.7 MB | 16 to 156 ms, under 1% of one core |
+| In the tray, no pad | 3.7 MB | 11.6 MB | none measured |
+| In the tray, one pad, untouched | 4.7 MB | 11.9 MB | 31 to 109 ms, about 0.5% of one core |
+| `run`, no pad | 3.4 MB | 9.3 MB | none measured |
+| `run`, one pad, untouched | 4.4 MB | 9.5 MB | 16 to 47 ms |
+| `run`, one pad, stick moving all the time | 4.4 MB | 9.5 MB | up to 297 ms, about 1.5% of one core |
 
-On the laptop, with the real pad at rest: 2.4 MB private, 5 MB working set, 94 ms of processor time in 15 seconds (0.6% of one core).
+Version 0.1.0, without the tray and `doctor`, needed 2.4 MB without a pad. The rest is what the Windows libraries for the desktop and XInput take; most of the working set is shared with other programs. These numbers have not been measured on the laptop yet.
 
 Windows counts processor time in steps of about 16 ms. A console window, when there is one, is a separate program with its own memory. That server has no driver for Xbox pads, so the last step into XInput is missing from these numbers; it happens outside bloodmap.
 
