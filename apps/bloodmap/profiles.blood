@@ -8,13 +8,15 @@ pub const BUILT_IN: str = "built in"
 pub fn profile_folder(o: Options) -> str needs { std.sys.Env } {
     if !o.folder.is_empty() { return o.folder.clone() }
     let base = std.sys.Env.var("APPDATA") ?? "."
-    std.path.join(base, "bloodmap")
+    native(std.path.join(base, "bloodmap"))
 }
+
+/// A path as the system writes it. Explorer does not open a folder with the other slash.
+priv fn native(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\").clone() } else { path.clone() } }
 
 /// The file for one kind of pad.
 pub fn profile_path(folder: str, vendor: u16, product: u16) -> str {
-    let path = std.path.join(folder, "${remap.id_text(vendor, product).replace(":", "-")}.profile")
-    if std.os.target() is .Windows { path.replace("/", "\\") } else { path }
+    native(std.path.join(folder, "${remap.id_text(vendor, product).replace(":", "-")}.profile"))
 }
 
 /// Where a profile came from.

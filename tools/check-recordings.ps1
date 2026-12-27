@@ -3,7 +3,9 @@
 param([string]$Exe = 'out\bloodmap.exe', [switch]$Update)
 $folder = Join-Path (Split-Path $PSScriptRoot) 'recordings'
 $failed = 0
-foreach ($file in Get-ChildItem $folder -Filter *.rec) {
+$files = @(Get-ChildItem $folder -Filter *.rec -ErrorAction Ignore)
+if (-not $files) { 'note  there are no recordings yet' }
+foreach ($file in $files) {
   $got = @(& $Exe replay $file.FullName --profiles $folder)
   if ($LASTEXITCODE) { "FAIL  $($file.Name) cannot be replayed"; $failed = 1; continue }
   $expected = [IO.Path]::ChangeExtension($file.FullName, 'expected')
