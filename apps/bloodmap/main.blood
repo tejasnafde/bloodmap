@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.F
         std.sys.Stdio.eprintln("Only profile, replay and learn --from work outside Windows")
         return EXIT_FAILED
     }
-    provide { winpad.Windows, winpad.Desktop, winpad.Xinput } {
+    provide { winpad.Windows, winpad.Desktop } {
         match o.command {
             .List => {
                 list_pads(o, folder)
