@@ -33,6 +33,7 @@ test "limits" {
 
 test "JSON lines" {
     assert quoted("a\\b\"c") == "\"a\\\\b\\\"c\"" && maybe("") == "null"
+    assert quoted("C:\\Jörg") == "\"C:\\\\Jörg\""
     let l = remap.Layout.new()
     l.add(remap.Field { bit: 8, size: 8, max: 255, usage: 0x0001_0030 })
     l.add(remap.Field { bit: 16, usage: 0x0009_0003 })

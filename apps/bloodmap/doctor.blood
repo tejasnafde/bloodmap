@@ -51,7 +51,7 @@ pub fn doctor(o: Options, folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, 
 priv fn fact(o: Options, json: str, text: str) needs { std.sys.Stdio } { say(if o.json { json } else { text }) }
 
 /// The verdict: the first step that fails, from the driver to the profile.
-pub fn verdict(has_driver: bool, reaches: bool, pads: u64, usable: u64) -> (u8, str) {
+priv fn verdict(has_driver: bool, reaches: bool, pads: u64, usable: u64) -> (u8, str) {
     if !has_driver { return (EXIT_NO_DRIVER, "no virtual pads are possible: the ViGEmBus driver does not work") }
     if !reaches { return (EXIT_NOT_SEEN, "virtual pads do not reach games: Windows gives them no XInput slot") }
     if pads == 0 { return (EXIT_NO_PAD, "all is ready, but no pad is plugged in") }
@@ -60,7 +60,7 @@ pub fn verdict(has_driver: bool, reaches: bool, pads: u64, usable: u64) -> (u8, 
 }
 
 /// Checks one pad. Returns whether bloodmap can use it.
-priv fn check_pad(o: Options, f: winpad.Found, folder: str, has_hidhide: bool) -> bool needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn check_pad(o: Options, f: winpad.Found, folder: str, has_hidhide: bool) -> bool needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio } {
     let id = remap.id_text(f.vendor, f.product)
     let profile = ""
     let is_verified = false

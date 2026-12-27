@@ -3,16 +3,8 @@ namespace bloodmap
 
 /// Text in quotes. Names and paths are the only text from outside.
 pub fn quoted(s: str) -> str {
-    let out = "\""
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b == 34 || b == 92 {
-            out.push_byte(92)
-            out.push_byte(b)
-        } else if b < 32 { out.push(" ") } else { out.push_byte(b) }
-    }
-    out.push("\"")
-    out
+    let safe = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ").replace("\t", " ").clone()
+    "\"$safe\""
 }
 
 /// Text in quotes, or null for "".
