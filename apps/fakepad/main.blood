@@ -130,20 +130,22 @@ priv fn teach(bus: winpad.Bus) -> u64 needs { winpad.Kernel, std.sys.Clock } {
 }
 
 /// Keeps a pad plugged in for a while: still, or with a new report 250 times a second.
-priv fn keep(bus: winpad.Bus, seconds: u64, moving: bool) -> u64 needs { winpad.Kernel, std.sys.Clock } {
+priv fn keep(bus: winpad.Bus, seconds: u64, moving: bool) -> u64 needs { winpad.Kernel, std.sys.Clock, std.sys.Stdio } {
     let .Some(serial) = bus.plug(.DualShock4) else { return 1 }
     let end = std.sys.Clock.now() + seconds * 1000000000
     let n: u64 = 0
+    let taken: u64 = 0
     while std.sys.Clock.now() < end {
         if moving {
             let report = REST
             report[0] = (n % 256).to_u8()
-            let _ = bus.submit_ds4(serial, report)
+            if bus.submit_ds4(serial, report) { taken += 1 }
             n += 1
             sleep(4)
         } else { sleep(200) }
     }
     bus.unplug(serial)
+    if moving { std.sys.Stdio.eprintln("fake pad: the driver took $taken of $n reports") }
     0
 }
 

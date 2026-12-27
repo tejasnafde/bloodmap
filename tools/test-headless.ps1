@@ -39,11 +39,11 @@ Check 'the recording teaches the same profile' (-not (Compare-Object (Get-Conten
 Run 10 'replay', 'learn.rec', '--json', '--profiles', 'learned'
 $pressed = @($events | Where-Object event -eq 'report' | ForEach-Object { $_.xbox.buttons } | Sort-Object -Unique)
 Check "replay presses all 15 buttons: $pressed" ($code -eq 0 -and $pressed.Count -eq 15)
-Run 60 'replay', 'learn.rec', '--to-driver', '--profiles', 'learned'
-$text | Select-Object -Last 3
+Run 60 'replay', 'learn.rec', '--to-driver', '--json', '--profiles', 'learned'
+$text | Where-Object { $_ -match '"seen":false' } | Select-Object -First $(if ($GamesSeePads) { 20 } else { 1 })
 Check "replay --to-driver ends with $code" ($code -eq $ready)
 
-$pad = Start-Process out\fakepad.exe -ArgumentList 'play', '60' -PassThru -NoNewWindow
+$pad = Start-Process out\fakepad.exe -ArgumentList 'play', '25' -PassThru -NoNewWindow
 Start-Sleep 3
 Run 20 'doctor', '--json', '--profiles', 'learned'
 $text
@@ -57,7 +57,7 @@ $text | Select-Object -First 4
 Check 'run --json tells what it found, read and sent' ($code -eq 0 -and ($events.event -contains 'found') -and ($events.event -contains 'report') -and (-not $GamesSeePads -or $events.event -contains 'sent'))
 Run 10 'record', 'play.rec', '--for', '2'
 Check 'record' ($code -eq 0 -and (Get-Content play.rec)[-1] -match '^end \d+$')
-if (-not $pad.HasExited) { $pad.Kill(); $pad.WaitForExit() }
+$pad.WaitForExit()
 Start-Sleep 2
 
 $pad = Start-Process out\fakepad.exe -ArgumentList 'hold', '20' -PassThru -NoNewWindow

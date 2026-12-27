@@ -158,21 +158,25 @@ pub fn replay_to_driver(o: Options, folder: str) -> u8 needs { winpad.Kernel, wi
         if now < t.at { nap(t.at - now) }
         let tries = send_until(bus, serial, mapper.state)
         let seen = false
+        let got: Option<remap.XboxState> = .None
         if slot is .Some(s) && tries is .Some(_) {
-            for _ in 0..50 {
-                if winpad.game_view(s) == .Some(mapper.state) {
+            for _ in 0..100 {
+                got = winpad.game_view(s)
+                // XInput never tells about the Guide button.
+                if got == .Some(remap.XboxState { buttons: mapper.state.buttons & ~remap.Target.bit(.Guide), ..mapper.state }) {
                     seen = true
                     break
                 }
-                nap(1)
+                nap(2)
             }
         }
         sent += 1
         if !seen { missed += 1 }
         if o.json {
-            say("{\"event\":\"sent\",\"ms\":${t.at},\"accepted\":${tries is .Some(_)},\"seen\":$seen,\"xbox\":${xbox_json(mapper.state)}}")
+            say("{\"event\":\"sent\",\"ms\":${t.at},\"accepted\":${tries is .Some(_)},\"seen\":$seen,\"xbox\":${xbox_json(mapper.state)},\"got\":${if got is .Some(g) { xbox_json(g) } else { "null" }}}")
         } else { say("${t.at} ms  ${if seen { "seen" } else { "NOT seen" }}  ${xbox_line(mapper.state)}") }
     }
+    bus.unplug(serial)
     bus.close()
     let exit = if missed > 0 || slot is .None { EXIT_NOT_SEEN } else { EXIT_OK }
     if o.json { say(end_json(r.end, "done", exit)) }

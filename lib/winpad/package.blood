@@ -80,6 +80,8 @@ Package {
             "bloodmap_on_device",
             "bloodmap_on_message",
         ]
-        windows: Link { libs: ["hid", "cfgmgr32", "user32", "shell32", "advapi32", "xinput"] }
+        windows: Link { libs: ["hid", "cfgmgr32", "user32", "shell32", "advapi32", "xinput"]
+            // Loaded at the first call, so that `run` does not pay for the desktop, nor the tray for XInput.
+            ld_flags: ["-Wl,/DELAYLOAD:xinput1_4.dll", "-Wl,/DELAYLOAD:shell32.dll", "-Wl,/DELAYLOAD:user32.dll"] }
     }
 }
