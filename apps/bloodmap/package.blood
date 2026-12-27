@@ -3,9 +3,11 @@ Package {
     name: "bloodmap"
     version: "0.2.0"
     entry: "bloodmap.main"
-    caps: [.Stdio, .Clock, .Env, .Fs]
+    // The last two are for calling XInput, which `winpad` loads at run time.
+    caps: [.Stdio, .Clock, .Env, .Fs, .Ffi, .Unsafe]
     deps: [
         Dep { name: "remap" }
         Dep { name: "winpad", allow_ffi: true }
     ]
+    ffi: Ffi {}
 }
