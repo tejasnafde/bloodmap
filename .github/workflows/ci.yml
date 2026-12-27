@@ -108,6 +108,23 @@ jobs:
           "installer exit code $($p.ExitCode)"
           Get-PnpDevice -FriendlyName '*Virtual Gamepad*' | Format-Table Status, Class, FriendlyName, InstanceId
 
+      - name: Look at the devices
+        run: |
+          $run = Start-Process out\bloodmap.exe -ArgumentList 'run', '--profiles', 'apps\fakepad\profiles' -PassThru -NoNewWindow -RedirectStandardOutput look.log
+          $pad = Start-Process out\fakepad.exe -ArgumentList 'hold', '40' -PassThru -NoNewWindow
+          Start-Sleep 30
+          Get-PnpDevice | Where-Object InstanceId -Match 'VID_045E|VID_054C|IG_' | Format-Table -AutoSize -Wrap Status, Problem, Class, Service, FriendlyName, InstanceId
+          out\bloodmap.exe list
+          Get-Service | Where-Object Name -Match 'GameInput|hidserv|XboxGip|Gaming|xusb' | Format-Table Status, Name, DisplayName
+          Get-ChildItem C:\Windows\INF\xusb*.inf, C:\Windows\System32\drivers\xusb*, C:\Windows\System32\xinput*.dll -ErrorAction SilentlyContinue | Select-Object FullName
+          pnputil /enum-drivers /class XnaComposite 2>&1 | Select-Object -First 20
+          pnputil /enum-devices /problem 2>&1 | Select-Object -First 40
+          $pad.WaitForExit()
+          out\bloodmap.exe stop
+          $run.WaitForExit(5000) | Out-Null
+          Get-Content look.log
+          exit 0
+
       - name: Test with a fake pad
         run: |
           $run = Start-Process out\bloodmap.exe -ArgumentList 'run', '--verbose', '--profiles', 'apps\fakepad\profiles' -PassThru -NoNewWindow -RedirectStandardOutput run.log -RedirectStandardError run.err
