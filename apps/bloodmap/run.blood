@@ -14,6 +14,10 @@ priv struct Slot {
     speeds: remap.Rumble
     /// Whether the driver has the latest state.
     is_sent: bool
+    /// Whether the driver took any report of this virtual pad yet.
+    is_awake: bool
+    /// How often in a row the driver refused the latest state.
+    tries: u64
 }
 
 /// Which slot an event belongs to.
@@ -65,25 +69,31 @@ pub fn run_pads(o: Options, move folder: str) -> u8 needs { winpad.Kernel, winpa
     r.scan()
     if r.slots.len() == 0 { say("Waiting for a controller") }
     let end: Option<u64> = if o.seconds > 0 { .Some(now_ms() + o.seconds * 1000) } else { .None }
-    // A device that just arrived may need a moment before it can be opened.
+    // A device that just arrived may need a moment before it can be opened, so look a few times more.
     let looks: u64 = 0
+    let next_look = now_ms()
     while true {
-        let pause: Option<u32> = if looks > 0 { .Some(500) } else if waiter.sees_devices() { .None } else { .Some(2000) }
-        if end is .Some(at) {
-            let left = at - std.num.min(at, now_ms())
-            if left == 0 { break }
-            pause = .Some(std.num.min((pause ?? 60000).to_u64(), left).to_u32())
-        }
-        match waiter.wait(r.events.view_of(), pause) {
+        let now = now_ms()
+        if end is .Some(at) && now >= at { break }
+        // The earliest thing that is due. With nothing due the program sleeps until Windows wakes it.
+        let due: Option<u64> = end
+        if looks > 0 || !waiter.sees_devices() { due = .Some(std.num.min(due ?? next_look, next_look)) }
+        if r.retry_pause() is .Some(pause) { due = .Some(std.num.min(due ?? now + pause, now + pause)) }
+        let left: Option<u32> = if due is .Some(at) { .Some(std.num.min(at - std.num.min(at, now), 60000).to_u32()) } else { .None }
+        match waiter.wait(r.events.view_of(), left) {
             .Stop => break,
             .Devices => {
                 looks = 3
+                next_look = now_ms() + 500
                 r.scan()
             }
             .Timeout => {
-                if looks > 0 { looks -= 1 }
-                r.scan()
-                r.send_all()
+                r.send_waiting()
+                if now_ms() >= next_look && (looks > 0 || !waiter.sees_devices()) {
+                    if looks > 0 { looks -= 1 }
+                    next_look = now_ms() + (if waiter.sees_devices() { 500 } else { 2000 })
+                    r.scan()
+                }
             }
             .Ready { index } => r.handle(index),
         }
@@ -143,16 +153,43 @@ priv fn Runner.add(mut r: Runner, f: winpad.Found, move l: Loaded) needs { winpa
     let rumble = r.bus.watch_rumble(serial)
     let mapper = remap.Mapper.new(move layout, l.profile)
     say("$id ${f.name}: now a virtual Xbox controller (profile: ${l.from}$checked; rumble: ${if motors == .None { "no" } else { "yes" }})")
-    r.slots.push(Slot { name: "$id ${f.name}", pad: move pad, mapper: move mapper, motors, output_len, serial, rumble: move rumble, speeds: remap.Rumble {}, is_sent: false })
-    r.send_all()
+    r.slots.push(Slot { name: "$id ${f.name}", pad: move pad, mapper: move mapper, motors, output_len, serial, rumble: move rumble, speeds: remap.Rumble {}, is_sent: false, is_awake: false, tries: 0 })
+    r.send(r.slots.len() - 1)
 }
 
-/// Sends every state, changed or not. A new virtual pad starts with its sticks off the middle, and
-/// a real pad that nobody touches would never correct that.
-priv fn Runner.send_all(mut r: Runner) needs { winpad.Kernel } {
-    for i in 0..r.slots.len() {
-        r.slots[i].is_sent = r.bus.submit(r.slots[i].serial, r.slots[i].mapper.state)
+/// Sends the state of one slot and notes whether the driver took it.
+priv fn Runner.send(mut r: Runner, at: u64) needs { winpad.Kernel } {
+    let serial = r.slots[at].serial
+    let state = r.slots[at].mapper.state
+    // A new virtual pad shows its sticks off the middle, while the driver believes they are at rest and
+    // ignores a report that says so. The smallest movement there is makes it take the next one.
+    if !r.slots[at].is_awake {
+        let nudge = remap.XboxState { left_x: if state.left_x == 1 { 2 } else { 1 }, ..state }
+        r.slots[at].is_awake = r.bus.submit(serial, nudge)
     }
+    // The driver refuses a report while Windows has not asked for one, which happens every few
+    // milliseconds. Without another try a button could stay down.
+    let is_sent = r.slots[at].is_awake && r.bus.submit(serial, state)
+    r.slots[at].is_sent = is_sent
+    r.slots[at].tries = if is_sent { 0 } else { r.slots[at].tries + 1 }
+}
+
+/// Sends again what the driver refused.
+priv fn Runner.send_waiting(mut r: Runner) needs { winpad.Kernel } {
+    for i in 0..r.slots.len() { if !r.slots[i].is_sent { r.send(i) } }
+}
+
+/// How long to wait before `send_waiting`, or `.None` when everything arrived. A virtual pad that
+/// never starts, because Windows has no driver for it, is tried only twice a second.
+priv fn Runner.retry_pause(r: Runner) -> Option<u64> {
+    let pause: Option<u64> = .None
+    for s in r.slots {
+        if !s.is_sent {
+            let mine: u64 = if s.tries < 100 { 4 } else { 500 }
+            pause = .Some(std.num.min(pause ?? mine, mine))
+        }
+    }
+    pause
 }
 
 priv fn Runner.list_events(mut r: Runner) {
@@ -180,10 +217,7 @@ priv fn Runner.pass_input(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.
         return
     }
     // Many pads repeat the same report without end. Only a change is worth a call to the driver.
-    // A send that failed, as it can while Windows still sets up the virtual pad, is tried again.
-    if r.slots[at].mapper.feed(r.report) || !r.slots[at].is_sent {
-        r.slots[at].is_sent = r.bus.submit(r.slots[at].serial, r.slots[at].mapper.state)
-    }
+    if r.slots[at].mapper.feed(r.report) || !r.slots[at].is_sent { r.send(at) }
 }
 
 /// Moves a rumble request from the virtual pad to the physical one.
