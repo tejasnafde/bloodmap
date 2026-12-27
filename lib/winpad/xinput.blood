@@ -11,50 +11,26 @@ priv struct GameState { packet: u32 = 0, buttons: u16 = 0, lt: u8 = 0, rt: u8 = 
 @derive(Copy)
 priv struct GameRumble { left: u16 = 0, right: u16 = 0 }
 
-/// The library games read Xbox pads with. It is loaded when it is needed, because linking it would cost
-/// the tray half a megabyte.
+/// The library games read Xbox pads with.
 @target(os: "windows")
-priv extern service Xinput {
-    priv fn load(@ptr name: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW";
-    priv fn find(library: u64, name: std.ffi.CStr) -> Option<Addr> = "GetProcAddress";
-    @indirect priv fn get_state(function: u64, slot: u32, mut state: GameState) -> u32;
-    @indirect priv fn set_state(function: u64, slot: u32, rumble: GameRumble) -> u32;
-}
-
-/// A function of XInput, or 0.
-priv fn xinput_function(name: std.ffi.CStr) -> u64 needs { Xinput } {
-    // 0x800 looks only in the Windows folder.
-    let library = Xinput.load(wide("xinput1_4.dll"), 0, 0x800)
-    if library == 0 { return 0 }
-    if Xinput.find(library, name) is .Some(at) { at.raw } else { 0 }
+pub extern service Xinput {
+    priv fn get_state(slot: u32, mut state: GameState) -> u32 = "XInputGetState";
+    priv fn set_state(slot: u32, rumble: GameRumble) -> u32 = "XInputSetState";
 }
 
 /// What a game reads from a slot, 0 to 3, or `.None` when it is empty.
-pub fn game_view(slot: u32) -> Option<remap.XboxState> {
-    if std.os.target() is .Windows {
-        return provide { Xinput } {
-            let function = xinput_function(c"XInputGetState")
-            let s = GameState {}
-            if function == 0 || Xinput.get_state(function, slot, mut s) != 0 { .None } else {
-                .Some(remap.XboxState {
-                    buttons: s.buttons, left_trigger: s.lt, right_trigger: s.rt, left_x: s.lx, left_y: s.ly, right_x: s.rx, right_y: s.ry
-                })
-            }
-        }
-    }
-    .None
+pub fn game_view(slot: u32) -> Option<remap.XboxState> needs { Xinput } {
+    let s = GameState {}
+    if Xinput.get_state(slot, mut s) != 0 { return .None }
+    .Some(remap.XboxState {
+        buttons: s.buttons, left_trigger: s.lt, right_trigger: s.rt, left_x: s.lx, left_y: s.ly, right_x: s.rx, right_y: s.ry
+    })
 }
 
 /// The slots that have a pad.
-pub fn game_slots() -> Vec<u32> { [slot for slot in [0u32, 1, 2, 3] if game_view(slot) is .Some(_)] }
+pub fn game_slots() -> Vec<u32> needs { Xinput } { [slot for slot in [0u32, 1, 2, 3] if game_view(slot) is .Some(_)] }
 
 /// Asks for rumble like a game does.
-pub fn ask_rumble(slot: u32, r: remap.Rumble) -> bool {
-    if std.os.target() is .Windows {
-        return provide { Xinput } {
-            let function = xinput_function(c"XInputSetState")
-            function != 0 && Xinput.set_state(function, slot, GameRumble { left: r.strong.to_u16() << 8, right: r.weak.to_u16() << 8 }) == 0
-        }
-    }
-    false
+pub fn ask_rumble(slot: u32, r: remap.Rumble) -> bool needs { Xinput } {
+    Xinput.set_state(slot, GameRumble { left: r.strong.to_u16() << 8, right: r.weak.to_u16() << 8 }) == 0
 }

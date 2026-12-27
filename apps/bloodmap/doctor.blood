@@ -2,7 +2,7 @@
 namespace bloodmap
 
 /// Runs all checks. The exit status is the verdict.
-pub fn doctor(o: Options, folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, winpad.Programs, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn doctor(o: Options, folder: str) -> u8 needs { winpad.Xinput, winpad.Kernel, winpad.Hid, winpad.Devices, winpad.Programs, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let is_running = winpad.is_running()
     let session = winpad.session()
     fact(o, "{\"event\":\"program\",\"version\":${quoted(VERSION)},\"session\":$session,\"has_desktop\":${session != 0},\"running\":$is_running,\"profiles\":${quoted(folder)}}",

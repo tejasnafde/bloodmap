@@ -24,7 +24,7 @@ priv fn steps() -> Vec<Step> {
 }
 
 /// The first XInput slot with a pad.
-priv fn first_slot() -> Option<u32> {
+priv fn first_slot() -> Option<u32> needs { winpad.Xinput } {
     let slots = winpad.game_slots()
     if slots.len() > 0 { .Some(slots[0]) } else { .None }
 }
@@ -32,7 +32,7 @@ priv fn first_slot() -> Option<u32> {
 priv fn sleep(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
 
 /// Waits up to ten seconds for a slot to fill or to empty.
-priv fn wait_slot(want: bool) -> Option<u32> needs { std.sys.Clock } {
+priv fn wait_slot(want: bool) -> Option<u32> needs { winpad.Xinput, std.sys.Clock } {
     let slot: Option<u32> = .None
     for _ in 0..100 {
         slot = first_slot()
@@ -59,7 +59,7 @@ priv fn report(name: str, ok: bool, mut failures: u64) needs { std.sys.Stdio } {
     if !ok { failures += 1 }
 }
 
-priv fn check(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Clock, std.sys.Stdio } {
+priv fn check(bus: winpad.Bus) -> u64 needs { winpad.Xinput, winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Clock, std.sys.Stdio } {
     let failures: u64 = 0
     report("no virtual Xbox pad before the pad is plugged in", first_slot() is .None, mut failures)
     let .Some(serial) = bus.plug(.DualShock4) else {
@@ -153,7 +153,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } {
     let args = std.os.args()
     if args.len() == 0 { return 2 }
     let seconds = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 10 } else { 10 }
-    provide { winpad.Windows } {
+    provide { winpad.Windows, winpad.Xinput } {
         let opened = winpad.Bus.open()
         let .Ok(bus) = move opened else {
             std.sys.Stdio.eprintln("the ViGEmBus driver was not found")

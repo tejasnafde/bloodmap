@@ -128,7 +128,7 @@ pub fn replay(o: Options, folder: str) -> u8 needs { std.sys.Fs, std.sys.Stdio }
 
 /// `bloodmap replay FILE --to-driver`: plays it on a virtual pad at its own speed and reads it back
 /// through XInput.
-pub fn replay_to_driver(o: Options, folder: str) -> u8 needs { winpad.Kernel, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn replay_to_driver(o: Options, folder: str) -> u8 needs { winpad.Xinput, winpad.Kernel, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let recording = load_recording(o.file)
     let .Some(r) = move recording else { return EXIT_FAILED }
     let made = mapper_for(r, folder)
@@ -187,7 +187,7 @@ pub fn replay_to_driver(o: Options, folder: str) -> u8 needs { winpad.Kernel, wi
 priv fn nap(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
 
 /// The XInput slot of a new virtual pad, once a game can read it. Gives up after six seconds.
-pub fn wait_for_slot(bus: winpad.Bus, serial: u32) -> Option<u32> needs { winpad.Kernel, std.sys.Clock } {
+pub fn wait_for_slot(bus: winpad.Bus, serial: u32) -> Option<u32> needs { winpad.Xinput, winpad.Kernel, std.sys.Clock } {
     for _ in 0..60 {
         if bus.slot(serial) is .Some(s) && winpad.game_view(s) is .Some(_) { return .Some(s) }
         nap(100)

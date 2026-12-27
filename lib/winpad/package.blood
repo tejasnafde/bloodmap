@@ -7,7 +7,6 @@ Package {
     deps: [Dep { name: "remap" }]
     ffi: Ffi {
         symbols: [
-            "@indirect",
             "AllocConsole",
             "AppendMenuW",
             "CM_Get_DevNode_PropertyW",
@@ -40,7 +39,6 @@ Package {
             "GetLastError",
             "GetModuleFileNameW",
             "GetOverlappedResult",
-            "GetProcAddress",
             "GetProcessHeap",
             "HeapAlloc",
             "HeapFree",
@@ -54,7 +52,6 @@ Package {
             "HidP_GetCaps",
             "HidP_GetValueCaps",
             "HidP_SetData",
-            "LoadLibraryExW",
             "MessageBoxW",
             "MsgWaitForMultipleObjectsEx",
             "OpenEventA",
@@ -77,10 +74,12 @@ Package {
             "Sleep",
             "TrackPopupMenu",
             "WaitForMultipleObjects",
+            "XInputGetState",
+            "XInputSetState",
             "bloodmap_on_ctrl",
             "bloodmap_on_device",
             "bloodmap_on_message",
         ]
-        windows: Link { libs: ["hid", "cfgmgr32", "user32", "shell32", "advapi32"] }
+        windows: Link { libs: ["hid", "cfgmgr32", "user32", "shell32", "advapi32", "xinput"] }
     }
 }
