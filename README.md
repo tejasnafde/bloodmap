@@ -181,6 +181,7 @@ Its rumble uses the commands known from the Linux driver. They have not run on a
 
 - Up to four pads at once, as in XInput.
 - Pads that games see as Xbox controllers already are left alone.
+- While Start or the gamepad keyboard of Windows 11 is open, Windows gives no other program anything from a pad, and so neither from the virtual one. The Guide button opens Start on the desktop. Seen in CI on build 26200.
 - Rumble works only for pads that use the DragonRise commands. There is no standard way for the others.
 - No macros, turbo, layers, or keyboard and mouse output.
 - Controls that a pad lists as an array of pressed buttons are not read. That is common for keyboards and rare for pads.

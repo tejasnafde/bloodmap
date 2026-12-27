@@ -154,16 +154,18 @@ pub fn replay_to_driver(o: Options, folder: str) -> u8 needs { winpad.Xinput, wi
     let sent: u64 = 0
     for t in r.reports {
         if !mapper.feed(t.bytes) { continue }
+        // Without the Guide button: XInput never tells about it, and it opens Start in Windows 11, which
+        // then keeps the pad to itself.
+        let state = remap.XboxState { buttons: mapper.state.buttons & ~remap.Target.bit(.Guide), ..mapper.state }
         let now = now_ms() - start
         if now < t.at { nap(t.at - now) }
-        let tries = send_until(bus, serial, mapper.state)
+        let tries = send_until(bus, serial, state)
         let seen = false
         let got: Option<remap.XboxState> = .None
         if slot is .Some(s) && tries is .Some(_) {
             for _ in 0..100 {
                 got = winpad.game_view(s)
-                // XInput never tells about the Guide button.
-                if got == .Some(remap.XboxState { buttons: mapper.state.buttons & ~remap.Target.bit(.Guide), ..mapper.state }) {
+                if got == .Some(state) {
                     seen = true
                     break
                 }
@@ -173,8 +175,8 @@ pub fn replay_to_driver(o: Options, folder: str) -> u8 needs { winpad.Xinput, wi
         sent += 1
         if !seen { missed += 1 }
         if o.json {
-            say("{\"event\":\"sent\",\"ms\":${t.at},\"accepted\":${tries is .Some(_)},\"seen\":$seen,\"xbox\":${xbox_json(mapper.state)},\"got\":${if got is .Some(g) { xbox_json(g) } else { "null" }}}")
-        } else { say("${t.at} ms  ${if seen { "seen" } else { "NOT seen" }}  ${xbox_line(mapper.state)}") }
+            say("{\"event\":\"sent\",\"ms\":${t.at},\"accepted\":${tries is .Some(_)},\"seen\":$seen,\"xbox\":${xbox_json(state)},\"got\":${if got is .Some(g) { xbox_json(g) } else { "null" }}}")
+        } else { say("${t.at} ms  ${if seen { "seen" } else { "NOT seen" }}  ${xbox_line(state)}") }
     }
     bus.unplug(serial)
     bus.close()

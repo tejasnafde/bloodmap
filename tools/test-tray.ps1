@@ -43,6 +43,8 @@ function Measure-Tray($name) {
 }
 "Windows build $([Environment]::OSVersion.Version)"
 
+& "$PSScriptRoot\close-gamepad-ui.ps1"
+
 # Like a double click: through the shell, without arguments.
 Start-Process $exe
 Check 'a double click starts the tray' (Wait-For { (Find-Tray) -ne 0 })
@@ -77,7 +79,7 @@ Save-Screen 'tray-learned.png'
 $pad.WaitForExit()
 Check 'the learn window waits for Enter' ((Count-Copies) -eq 2)
 if ($learn) { $learn.Kill() }
-Start-Sleep 1
+& "$PSScriptRoot\close-gamepad-ui.ps1"
 
 $pad = Start-Process $fake -ArgumentList 'hold', '90' -PassThru -NoNewWindow
 Check 'the learned pad becomes a virtual Xbox pad' (Wait-For { (Count-Pads) -eq 1 })

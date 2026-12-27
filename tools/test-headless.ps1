@@ -31,6 +31,7 @@ Run 60 'learn', '--profiles', 'learned', '--record', 'learn.rec'
 $text
 Check 'learn' ($code -eq 0)
 $pad.WaitForExit()
+& "$PSScriptRoot\close-gamepad-ui.ps1"
 Run 10 'learn', '--from', 'learn.rec', '--profiles', 'again'
 Check 'learn --from its recording' ($code -eq 0)
 $lines = { param($file) Get-Content $file | Where-Object { $_ -match '^(a|b|x|y|lb|rb|lt|rt|back|start|ls|rs|guide|dpad_\w+|(left|right)_[xy]) = ' } | Sort-Object }
@@ -43,6 +44,7 @@ Run 60 'replay', 'learn.rec', '--to-driver', '--json', '--profiles', 'learned'
 $text | Where-Object { $_ -match '"seen":false' } | Select-Object -First $(if ($GamesSeePads) { 20 } else { 1 })
 Check "replay --to-driver ends with $code" ($code -eq $ready)
 
+& "$PSScriptRoot\close-gamepad-ui.ps1"
 $pad = Start-Process out\fakepad.exe -ArgumentList 'play', '25' -PassThru -NoNewWindow
 Start-Sleep 3
 Run 20 'doctor', '--json', '--profiles', 'learned'
