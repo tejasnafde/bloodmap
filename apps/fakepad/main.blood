@@ -1,4 +1,4 @@
-/// `fakepad check` tests a running bloodmap from both ends. `fakepad hold SECONDS` and
+/// `fakepad check` tests a running bloodmap from both ends and `fakepad teach` answers `bloodmap learn`. `fakepad hold SECONDS` and
 /// `fakepad play SECONDS` keep a pad still or moving while memory and processor time are measured.
 namespace fakepad
 
@@ -100,22 +100,14 @@ priv fn check(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.
             if ok { break }
         }
         report(step.name, sent && ok, mut failures)
+        if !(sent && ok) {
+            std.sys.Stdio.eprintln("      sent $sent, got buttons ${s.buttons} triggers ${s.lt} ${s.rt} left ${s.lx} ${s.ly} right ${s.rx} ${s.ry}")
+        }
     }
     // bloodmap --verbose prints this request; the workflow looks for it.
     report("a game can ask for rumble", Xinput.set_state(slot, XinputVibration { left: 0xC800, right: 0x6400 }) == 0, mut failures)
     sleep(500)
     let _ = Xinput.set_state(slot, XinputVibration {})
-    for f in winpad.find_pads() {
-        if !f.is_xbox {
-            let second = winpad.open_pad(f, false)
-            let is_open = second is .Some(_)
-            if move second is .Some(o) {
-                let winpad.Opened { pad, .. } = move o
-                pad.close()
-            }
-            report("other programs cannot open the real pad", !is_open, mut failures)
-        }
-    }
     bus.unplug(serial)
     report("unplugging the pad removes the virtual one", wait_slot(false) is .None, mut failures)
     if bus.plug(.DualShock4) is .Some(again) {
@@ -125,21 +117,33 @@ priv fn check(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.
     failures
 }
 
-/// Tries for exclusive use of a fresh pad several times, without bloodmap running.
-priv fn alone(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Clock, std.sys.Stdio } {
+/// Answers every question of `bloodmap learn`, in its order. It waits first, so that the workflow can
+/// start the learning in between.
+priv fn teach(bus: winpad.Bus) -> u64 needs { winpad.Kernel, std.sys.Clock } {
     let .Some(serial) = bus.plug(.DualShock4) else { return 1 }
-    for i in 0..12u64 {
-        for f in winpad.find_pads() {
-            if f.is_xbox { continue }
-            let tried = winpad.open_pad(f, true)
-            if move tried is .Some(o) {
-                let winpad.Opened { pad, .. } = move o
-                std.sys.Stdio.eprintln("after ${i * 500} ms: exclusive ${pad.is_exclusive}, error ${pad.exclusive_error}")
-                pad.close()
-            }
-        }
-        sleep(500)
+    let _ = bus.submit_ds4(serial, REST)
+    sleep(9000)
+    let answers: [[u8; 9]; 21] = [
+        [128, 128, 128, 128, 0x28, 0, 0, 0, 0], [128, 128, 128, 128, 0x48, 0, 0, 0, 0],
+        [128, 128, 128, 128, 0x18, 0, 0, 0, 0], [128, 128, 128, 128, 0x88, 0, 0, 0, 0],
+        [128, 128, 128, 128, 8, 0x01, 0, 0, 0], [128, 128, 128, 128, 8, 0x02, 0, 0, 0],
+        // The triggers send a button and an axis.
+        [128, 128, 128, 128, 8, 0x04, 0, 255, 0], [128, 128, 128, 128, 8, 0x08, 0, 0, 255],
+        [128, 128, 128, 128, 8, 0x10, 0, 0, 0], [128, 128, 128, 128, 8, 0x20, 0, 0, 0],
+        [128, 128, 128, 128, 8, 0x40, 0, 0, 0], [128, 128, 128, 128, 8, 0x80, 0, 0, 0],
+        [128, 128, 128, 128, 0, 0, 0, 0, 0], [128, 128, 128, 128, 4, 0, 0, 0, 0],
+        [128, 128, 128, 128, 6, 0, 0, 0, 0], [128, 128, 128, 128, 2, 0, 0, 0, 0],
+        [255, 128, 128, 128, 8, 0, 0, 0, 0], [128, 0, 128, 128, 8, 0, 0, 0, 0],
+        [128, 128, 255, 128, 8, 0, 0, 0, 0], [128, 128, 128, 0, 8, 0, 0, 0, 0],
+        [128, 128, 128, 128, 8, 0, 1, 0, 0],
+    ]
+    for a in answers {
+        let _ = bus.submit_ds4(serial, a)
+        sleep(200)
+        let _ = bus.submit_ds4(serial, REST)
+        sleep(200)
     }
+    sleep(3000)
     bus.unplug(serial)
     0
 }
@@ -172,7 +176,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } {
             std.sys.Stdio.eprintln("the ViGEmBus driver was not found")
             return 1
         }
-        let failures = if args[0] == "check" { check(bus) } else if args[0] == "alone" { alone(bus) } else { keep(bus, seconds, args[0] == "play") }
+        let failures = if args[0] == "check" { check(bus) } else if args[0] == "teach" { teach(bus) } else { keep(bus, seconds, args[0] == "play") }
         bus.close()
         if failures == 0 { 0 } else { 1 }
     }

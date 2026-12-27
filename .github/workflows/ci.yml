@@ -115,24 +115,6 @@ jobs:
           "installer exit code $($p.ExitCode)"
           Get-PnpDevice -FriendlyName '*Virtual Gamepad*' | Format-Table Status, Class, FriendlyName, InstanceId
 
-      - name: Look at the devices
-        run: |
-          $run = Start-Process out\bloodmap.exe -ArgumentList 'run', '--profiles', 'apps\fakepad\profiles' -PassThru -NoNewWindow -RedirectStandardOutput look.log
-          $pad = Start-Process out\fakepad.exe -ArgumentList 'hold', '40' -PassThru -NoNewWindow
-          Start-Sleep 30
-          Get-PnpDevice | Where-Object InstanceId -Match 'VID_045E|VID_054C|IG_' | Format-Table -AutoSize -Wrap Status, Problem, Class, Service, FriendlyName, InstanceId
-          out\bloodmap.exe list
-          Get-Service | Where-Object Name -Match 'GameInput|hidserv|XboxGip|Gaming|xusb' | Format-Table Status, Name, DisplayName
-          Get-ChildItem C:\Windows\INF\xusb*.inf, C:\Windows\System32\drivers\xusb*, C:\Windows\System32\xinput*.dll -ErrorAction SilentlyContinue | Select-Object FullName
-          pnputil /enum-drivers /class XnaComposite 2>&1 | Select-Object -First 20
-          pnputil /enum-devices /problem 2>&1 | Select-Object -First 40
-          $pad.WaitForExit()
-          out\bloodmap.exe stop
-          $run.WaitForExit(5000) | Out-Null
-          Get-Content look.log
-          out\fakepad.exe alone
-          exit 0
-
       - name: Test with a fake pad
         if: matrix.os == 'windows-11-arm'
         run: |
@@ -146,6 +128,23 @@ jobs:
           Get-Content run.log, run.err
           if (-not (Select-String -Quiet 'rumble strong 200 weak 100' run.log)) { 'FAIL  no rumble request arrived'; $failed = 1 }
           exit $failed
+
+      - name: Learn a fake pad and show it
+        run: |
+          $pad = Start-Process out\fakepad.exe -ArgumentList 'teach' -PassThru -NoNewWindow
+          Start-Sleep 3
+          out\bloodmap.exe learn --profiles learned
+          if ($LASTEXITCODE) { 'FAIL  learn'; exit 1 }
+          $pad.WaitForExit()
+          $lines = { param($file) Get-Content $file | Where-Object { $_ -match '^(a|b|x|y|lb|rb|lt|rt|back|start|ls|rs|guide|dpad_\w+|(left|right)_[xy]) = ' } | Sort-Object }
+          $difference = Compare-Object (& $lines 'apps\fakepad\profiles\054C-05C4.profile') (& $lines 'learned\054C-05C4.profile')
+          if ($difference) { 'FAIL  the learned profile differs'; $difference; exit 1 }
+          'ok    the learned profile maps every control as expected'
+          $pad = Start-Process out\fakepad.exe -ArgumentList 'play', '10' -PassThru -NoNewWindow
+          Start-Sleep 3
+          out\bloodmap.exe show --profiles learned --seconds 1 | Select-Object -First 12
+          $pad.WaitForExit()
+          exit 0
 
       - name: Measure memory and processor time
         if: always()

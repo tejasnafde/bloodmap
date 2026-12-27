@@ -2,8 +2,8 @@ namespace bloodmap
 
 test "the command line" {
     assert read_options([]).command == .Help && read_options(["fly"]).command == .Help
-    let o = read_options(["run", "--shared", "--verbose", "--seconds", "5", "--profiles", "here"])
-    assert o.command == .Run && !o.exclusive && o.verbose && o.seconds == 5 && o.folder == "here"
+    let o = read_options(["run", "--verbose", "--seconds", "5", "--profiles", "here"])
+    assert o.command == .Run && o.verbose && o.seconds == 5 && o.folder == "here"
     assert read_options(["run", "--seconds", "x"]).command == .Help
     assert read_options(["learn", "--device", "0079:0006"]).device == .Some((0x79, 6))
     assert read_options(["show", "--device", "nope"]).command == .Help

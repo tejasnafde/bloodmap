@@ -10,7 +10,10 @@ priv struct Slot {
     output_len: u64
     serial: u32
     rumble: Option<winpad.RumbleWatch>
-    is_alive: bool
+    /// The motor speeds that were asked for last.
+    speeds: remap.Rumble
+    /// Whether the driver has the latest state.
+    is_sent: bool
 }
 
 /// Which slot an event belongs to.
@@ -27,7 +30,6 @@ priv struct Runner {
     owners: Vec<Owner>
     report: Vec<u8>
     folder: str
-    exclusive: bool
     verbose: bool
     /// Pads that were already reported as not usable.
     told: Vec<str>
@@ -58,7 +60,7 @@ pub fn run_pads(o: Options, move folder: str) -> u8 needs { winpad.Kernel, winpa
     }
     let r = Runner {
         bus: move bus, slots: [], events: [], owners: [], report: [], folder
-        exclusive: o.exclusive, verbose: o.verbose, told: []
+        verbose: o.verbose, told: []
     }
     r.scan()
     if r.slots.len() == 0 { say("Waiting for a controller") }
@@ -123,7 +125,7 @@ priv fn Runner.tell(mut r: Runner, path: str, line: str) needs { std.sys.Stdio }
 
 priv fn Runner.add(mut r: Runner, f: winpad.Found, move l: Loaded) needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Stdio } {
     let id = remap.id_text(f.vendor, f.product)
-    let opened = winpad.open_pad(f, r.exclusive)
+    let opened = winpad.open_pad(f)
     let .Some(o) = move opened else {
         r.tell(f.path, "$id ${f.name}: cannot be opened. Another program may be keeping it")
         return
@@ -136,13 +138,11 @@ priv fn Runner.add(mut r: Runner, f: winpad.Found, move l: Loaded) needs { winpa
     }
     let output_len = layout.output_len.to_u64()
     let motors: remap.Motors = if pad.can_write && output_len > 0 { l.profile.motors } else { .None }
-    let hidden = if pad.is_exclusive { "kept from other programs" } else { "still visible to games" }
     let checked = if l.profile.verified { "" } else { ", not verified" }
     let rumble = r.bus.watch_rumble(serial)
     let mapper = remap.Mapper.new(move layout, l.profile)
-    say("$id ${f.name}: now a virtual Xbox controller (profile: ${l.from}$checked; real pad: $hidden; rumble: ${if motors == .None { "no" } else { "yes" }})")
-    if r.verbose && r.exclusive && !pad.is_exclusive { say("exclusive use failed with Windows error ${pad.exclusive_error}") }
-    r.slots.push(Slot { name: "$id ${f.name}", pad: move pad, mapper: move mapper, motors, output_len, serial, rumble: move rumble, is_alive: true })
+    say("$id ${f.name}: now a virtual Xbox controller (profile: ${l.from}$checked; rumble: ${if motors == .None { "no" } else { "yes" }})")
+    r.slots.push(Slot { name: "$id ${f.name}", pad: move pad, mapper: move mapper, motors, output_len, serial, rumble: move rumble, speeds: remap.Rumble {}, is_sent: true })
 }
 
 priv fn Runner.list_events(mut r: Runner) {
@@ -170,8 +170,9 @@ priv fn Runner.pass_input(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.
         return
     }
     // Many pads repeat the same report without end. Only a change is worth a call to the driver.
-    if r.slots[at].mapper.feed(r.report) {
-        let _ = r.bus.submit(r.slots[at].serial, r.slots[at].mapper.state)
+    // A send that failed, as it can while Windows still sets up the virtual pad, is tried again.
+    if r.slots[at].mapper.feed(r.report) || !r.slots[at].is_sent {
+        r.slots[at].is_sent = r.bus.submit(r.slots[at].serial, r.slots[at].mapper.state)
     }
 }
 
@@ -185,6 +186,9 @@ priv fn Runner.pass_rumble(mut r: Runner, at: u64) needs { winpad.Kernel, winpad
         return
     }
     r.slots[at].rumble = .Some(move watch)
+    // The driver also reports changes of the lights, which leave the motors as they were.
+    if speeds == r.slots[at].speeds { return }
+    r.slots[at].speeds = speeds
     if r.verbose { say("rumble strong ${speeds.strong} weak ${speeds.weak}") }
     r.slots[at].send_rumble(speeds)
 }
@@ -215,7 +219,7 @@ priv fn Runner.release(r: Runner, move s: Slot) needs { winpad.Kernel, winpad.Hi
 
 priv fn Runner.close(move r: Runner) needs { winpad.Kernel, winpad.Hid } {
     while r.slots.len() > 0 {
-        let taken = try r.slots.remove(0)
+        let taken = try r.slots.pop()
         if move taken is .Ok(s) { r.release(move s) }
     }
     let Runner { bus, .. } = move r

@@ -12,8 +12,6 @@ pub struct Options {
     pub device: Option<(u16, u16)>
     /// Where profiles are. "" is the usual folder.
     pub folder: str
-    /// Keep other programs from opening the pad while `run` uses it.
-    pub exclusive: bool
     /// Print rumble requests.
     pub verbose: bool
     /// Stop after this many seconds. 0 runs on.
@@ -33,7 +31,6 @@ bloodmap: use any USB game controller as an Xbox 360 controller
 
   --device 0079:0006   pick a controller by its id (learn, show)
   --profiles FOLDER    where profiles are, instead of %APPDATA%\\bloodmap
-  --shared             run: do not try to keep games away from the real controller
   --verbose            run: print rumble requests
   --seconds N          run, show: stop after N seconds
 
@@ -41,7 +38,7 @@ bloodmap: use any USB game controller as an Xbox 360 controller
 
 /// Reads the arguments. Anything unknown asks for help.
 pub fn read_options(args: Vec<str>) -> Options {
-    let o = Options { command: .Help, device: .None, folder: "", exclusive: true, verbose: false, seconds: 0 }
+    let o = Options { command: .Help, device: .None, folder: "", verbose: false, seconds: 0 }
     if args.len() == 0 { return o }
     let command: Command = if args[0] == "list" { .List }
         else if args[0] == "learn" { .Learn }
@@ -53,8 +50,7 @@ pub fn read_options(args: Vec<str>) -> Options {
     let i: u64 = 1
     while i < args.len() {
         let has_value = i + 1 < args.len()
-        if args[i] == "--shared" { o.exclusive = false }
-        else if args[i] == "--verbose" { o.verbose = true }
+        if args[i] == "--verbose" { o.verbose = true }
         else if args[i] == "--profiles" && has_value {
             i += 1
             o.folder = args[i].clone()

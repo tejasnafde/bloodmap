@@ -22,7 +22,7 @@ priv fn pick(o: Options) -> Option<(winpad.Found, winpad.Opened)> needs { winpad
     for f in move winpad.find_pads() {
         if f.is_xbox { continue }
         if o.device is .Some(id) && (id.0 != f.vendor || id.1 != f.product) { continue }
-        let opened = winpad.open_pad(f, false)
+        let opened = winpad.open_pad(f)
         if move opened is .Some(p) { return .Some((move f, move p)) }
         std.sys.Stdio.eprintln("${f.name} cannot be opened. If bloodmap runs, stop it first with: bloodmap stop")
         return .None

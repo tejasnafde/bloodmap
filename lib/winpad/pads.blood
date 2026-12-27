@@ -131,10 +131,6 @@ priv fn probe(data: Addr, item: remap.HidItem, mut l: remap.Layout) needs { Hid 
 /// An open pad, with a read always waiting for its next report.
 pub struct HidPad {
     pub path: str
-    /// Whether other programs are kept from opening the pad.
-    pub is_exclusive: bool
-    /// Windows' error number from trying to be the only one, or 0. 32 means that somebody else has it.
-    pub exclusive_error: u32
     /// Whether the pad accepts output reports.
     pub can_write: bool
     priv device: u64
@@ -145,25 +141,15 @@ pub struct HidPad {
 /// An open pad and its controls.
 pub struct Opened { pub pad: HidPad, pub layout: remap.Layout }
 
-/// Opens a pad and starts reading. With `exclusive` it first tries to be the only one: a game that
-/// starts later then cannot open the pad. That fails when something else has it open already, and the
-/// pad is shared instead.
-pub fn open_pad(f: Found, exclusive: bool) -> Option<Opened> needs { Kernel, Hid } {
-    let device = INVALID_HANDLE
-    let is_exclusive = false
-    let can_write = false
-    let exclusive_error: u32 = 0
-    // Reading and writing, then reading only; alone, then shared.
-    for alone in [true, false] {
-        if alone && !exclusive { continue }
-        for write in [true, false] {
-            if device != INVALID_HANDLE { continue }
-            let access: u32 = if write { 0xC000_0000 } else { 0x8000_0000 }
-            device = Kernel.create_file(f.wide.view_of(), access, if alone { 0 } else { 3 }, .None, 3, 0x4000_0000, 0)
-            if alone { exclusive_error = if device == INVALID_HANDLE { Kernel.last_error() } else { 0 } }
-            is_exclusive = alone
-            can_write = write
-        }
+/// Opens a pad and starts reading. Other programs can still open it: Windows itself keeps every pad
+/// open, so asking to be the only one always fails with error 32 (seen on Windows 11 and Server 2025).
+pub fn open_pad(f: Found) -> Option<Opened> needs { Kernel, Hid } {
+    // Some pads accept reading only.
+    let can_write = true
+    let device = Kernel.create_file(f.wide.view_of(), 0xC000_0000, 3, .None, 3, 0x4000_0000, 0)
+    if device == INVALID_HANDLE {
+        can_write = false
+        device = Kernel.create_file(f.wide.view_of(), 0x8000_0000, 3, .None, 3, 0x4000_0000, 0)
     }
     if device == INVALID_HANDLE { return .None }
     let made: Option<remap.Layout> = layout_of(device)
@@ -175,7 +161,7 @@ pub fn open_pad(f: Found, exclusive: bool) -> Option<Opened> needs { Kernel, Hid
         let _ = Kernel.close(device)
         return .None
     }
-    let pad = HidPad { path: f.path.clone(), is_exclusive, exclusive_error, can_write, device, request, is_pending: false }
+    let pad = HidPad { path: f.path.clone(), can_write, device, request, is_pending: false }
     if !pad.start() {
         pad.close()
         return .None
