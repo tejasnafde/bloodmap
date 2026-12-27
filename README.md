@@ -6,17 +6,20 @@ Cheap pads often show up in Windows as a plain "USB joystick". Games that expect
 
 ## Status
 
-Early work. **It has not been used with a real controller yet.** What was tried, in CI on every change:
+Early work. **Nobody has played a game with it yet.** What was tried:
 
 | | Tried with |
 |---|---|
-| Plugging in, reading, mapping, unplugging, plugging in again | A fake pad on Windows 11: a virtual DualShock 4, which Windows treats like any plain HID pad |
+| A real pad, 0079:0006 "USB Joystick" | On an x64 Windows 11 laptop (build 26300): found, layout read, virtual Xbox pad in XInput, everything centred while the pad was at rest. **No button was pressed yet** |
+| In CI on every change: plugging in, reading, mapping, unplugging, plugging in again | A fake pad on Windows 11: a virtual DualShock 4, which Windows treats like any plain HID pad |
 | The virtual Xbox pad | The real ViGEmBus 1.22.0 driver, read back through XInput, the way games do |
 | Rumble from a game | Arrives at bloodmap. **No motor has run** |
 | `learn` and `show` | The same fake pad, with a script in place of a person |
 | Descriptors, profiles, mapping, learning, driver requests | Unit tests |
-| The built in profile for 0079:0006 | **Not verified.** It is a researched guess |
-| A real game, a real pad, x64 Windows 11 | **Not tried.** The Windows 11 runner is an ARM one that emulates x64 |
+| The built in profile for 0079:0006 | **Not verified.** It is a researched guess, though the controls it names exist on the real pad |
+| A real game | **Not tried** |
+
+The Windows 11 machine in CI is an ARM one that emulates x64.
 
 ## Install
 
@@ -96,7 +99,7 @@ A mistake in a file is reported with its line, and the pad is not used until it 
 
 ### The generic pad 0079:0006
 
-This DragonRise pad is sold under many names. The built in button order agrees with several SDL mappings for the same id. The right stick is the weak spot: the pad is known to describe two axes with the same name, and versions differ. If anything is wrong, run `bloodmap learn`. If the pad has an Analog or Mode button, switch its light on first: without it, such pads usually send the left stick as the d-pad.
+This DragonRise pad is sold under many names. The built in button order agrees with several SDL mappings for the same id. The right stick is the weak spot: the pad is known to describe two axes with the same name, and versions differ. On the one that was tried, Windows reports only one of the two, and it rests in the middle as a stick should. If anything is wrong, run `bloodmap learn`. If the pad has an Analog or Mode button, switch its light on first: without it, such pads usually send the left stick as the d-pad.
 
 Its rumble uses the commands known from the Linux driver. They have not run on a real pad from here.
 
@@ -117,6 +120,8 @@ Measured in CI on x64 Windows Server 2025, over 20 seconds each, with the fake p
 | No pad | 2.4 MB | 4.4 MB | none measured |
 | One pad, untouched | 3.4 MB | 4.7 MB | 0 to 16 ms |
 | One pad, stick moving all the time | 3.4 MB | 4.7 MB | 16 to 156 ms, under 1% of one core |
+
+On the laptop, with the real pad at rest: 2.4 MB private, 5 MB working set, 94 ms of processor time in 15 seconds (0.6% of one core).
 
 Windows counts processor time in steps of about 16 ms. A console window, when there is one, is a separate program with its own memory. That server has no driver for Xbox pads, so the last step into XInput is missing from these numbers; it happens outside bloodmap.
 
