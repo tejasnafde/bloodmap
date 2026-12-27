@@ -83,6 +83,7 @@ pub fn run_pads(o: Options, move folder: str) -> u8 needs { winpad.Kernel, winpa
             .Timeout => {
                 if looks > 0 { looks -= 1 }
                 r.scan()
+                r.send_all()
             }
             .Ready { index } => r.handle(index),
         }
@@ -142,7 +143,16 @@ priv fn Runner.add(mut r: Runner, f: winpad.Found, move l: Loaded) needs { winpa
     let rumble = r.bus.watch_rumble(serial)
     let mapper = remap.Mapper.new(move layout, l.profile)
     say("$id ${f.name}: now a virtual Xbox controller (profile: ${l.from}$checked; rumble: ${if motors == .None { "no" } else { "yes" }})")
-    r.slots.push(Slot { name: "$id ${f.name}", pad: move pad, mapper: move mapper, motors, output_len, serial, rumble: move rumble, speeds: remap.Rumble {}, is_sent: true })
+    r.slots.push(Slot { name: "$id ${f.name}", pad: move pad, mapper: move mapper, motors, output_len, serial, rumble: move rumble, speeds: remap.Rumble {}, is_sent: false })
+    r.send_all()
+}
+
+/// Sends every state, changed or not. A new virtual pad starts with its sticks off the middle, and
+/// a real pad that nobody touches would never correct that.
+priv fn Runner.send_all(mut r: Runner) needs { winpad.Kernel } {
+    for i in 0..r.slots.len() {
+        r.slots[i].is_sent = r.bus.submit(r.slots[i].serial, r.slots[i].mapper.state)
+    }
 }
 
 priv fn Runner.list_events(mut r: Runner) {

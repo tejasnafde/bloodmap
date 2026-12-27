@@ -1,3 +1,140 @@
 # bloodmap
 
-A small controller remapper for Windows. Work in progress.
+Use any USB game controller as an Xbox 360 controller on Windows. It is a small background program, written in [Blood](https://github.com/anomalyco/blood), without a window, a runtime to install or a service.
+
+Cheap pads often show up in Windows as a plain "USB joystick". Games that expect an Xbox pad ignore them, or get the buttons wrong. Bloodmap reads such a pad and presents a virtual Xbox 360 pad with the controls in the right places.
+
+## Status
+
+Early work. **It has not been used with a real controller yet.** What was tried, in CI on every change:
+
+| | Tried with |
+|---|---|
+| Plugging in, reading, mapping, unplugging, plugging in again | A fake pad on Windows 11: a virtual DualShock 4, which Windows treats like any plain HID pad |
+| The virtual Xbox pad | The real ViGEmBus 1.22.0 driver, read back through XInput, the way games do |
+| Rumble from a game | Arrives at bloodmap. **No motor has run** |
+| `learn` and `show` | The same fake pad, with a script in place of a person |
+| Descriptors, profiles, mapping, learning, driver requests | Unit tests |
+| The built in profile for 0079:0006 | **Not verified.** It is a researched guess |
+| A real game, a real pad, x64 Windows 11 | **Not tried.** The Windows 11 runner is an ARM one that emulates x64 |
+
+## Install
+
+1. Install the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0), if it is not there yet. It provides the virtual pad. The project is retired, but 1.22.0 works on Windows 11.
+2. Download `bloodmap.exe` from the [releases](https://github.com/tejasnafde/bloodmap/releases) and put it in any folder. It is not signed, so Windows may ask before it runs.
+
+Bloodmap needs no administrator rights.
+
+## Use
+
+```powershell
+.\bloodmap.exe list     # which pads are there, with their ids
+.\bloodmap.exe learn    # press each control when asked; saves a profile
+.\bloodmap.exe show     # move things: what the pad sends, and what games get
+.\bloodmap.exe run      # the virtual Xbox pad is there until Ctrl+C
+```
+
+To run it in the background, and to stop it:
+
+```powershell
+Start-Process .\bloodmap.exe run -WindowStyle Hidden
+.\bloodmap.exe stop
+```
+
+`run` picks up pads that are plugged in later. A pad without a profile is left alone, except 0079:0006, which has a built in one. It reads profiles when a pad arrives, so start it again after a change.
+
+In `learn`, let go of everything first. A control you do not touch for ten seconds is skipped.
+
+Start bloodmap before the game: many games look for controllers only once.
+
+### Options
+
+| | |
+|---|---|
+| `--device 0079:0006` | Pick a pad by its id, for `learn` and `show` |
+| `--profiles FOLDER` | Where profiles are. Normally `%APPDATA%\bloodmap` |
+| `--verbose` | `run` prints rumble requests |
+| `--seconds N` | `run` and `show` stop by themselves |
+
+## The game sees two controllers
+
+Windows still shows the real pad next to the virtual one. Most games that want an Xbox pad ignore the real one. A game that reads both may move twice.
+
+Bloodmap cannot hide the real pad. Opening it for exclusive use, the only way without another driver, was tried: Windows keeps every pad open itself and refuses with error 32, on Windows 11 and on Server 2025. What helps:
+
+- Choose the Xbox controller in the game's settings, or switch off "generic" or "DirectInput" controllers. In Steam, leave Steam Input off for the real pad.
+- Install [HidHide](https://github.com/nefarius/HidHide), a separate driver. Hide the pad in it and add `bloodmap.exe` to its list of allowed programs. This combination has not been tried.
+
+## Profiles
+
+One text file for each kind of pad, named after its vendor and product id, such as `%APPDATA%\bloodmap\0079-0006.profile`. `learn` writes it. `bloodmap profile 0079:0006` prints the one in use, which is a good start for your own.
+
+```ini
+device = 0079:0006        # required
+name = My pad
+verified = yes            # yes once you checked it
+
+a = button 3              # xbox control = physical control
+lt = button 7             # a button as a trigger: all or nothing
+rt = axis rz              # an analog trigger that rests at one end
+dpad_up = hat up
+left_x = axis x
+left_y = axis y invert    # Xbox sticks count upward, most pads downward
+right_x = axis z.2        # the second of two axes that are both called z
+rb = axis slider+         # half an axis as a button
+
+left_deadzone = 0.10      # 0 to 0.9 of the stick's travel
+right_deadzone = 0.10
+trigger_deadzone = 0.05
+rumble = dragonrise       # or none
+```
+
+- **Xbox controls:** `a b x y lb rb lt rt back start ls rs guide dpad_up dpad_down dpad_left dpad_right left_x left_y right_x right_y`. Leave one out, or write `none`, and it stays at rest.
+- **Physical controls:** `button N` from 1; `hat up`, `down`, `left` or `right`; `axis` with `x y z rx ry rz slider dial wheel accelerator brake`. After an axis, `+` or `-` takes one half and `invert` turns it around. When a pad has several axes with one name, `z` is the last of them, and `z.1` and `z.2` pick one.
+
+A mistake in a file is reported with its line, and the pad is not used until it is fixed.
+
+### The generic pad 0079:0006
+
+This DragonRise pad is sold under many names. The built in button order agrees with several SDL mappings for the same id. The right stick is the weak spot: the pad is known to describe two axes with the same name, and versions differ. If anything is wrong, run `bloodmap learn`. If the pad has an Analog or Mode button, switch its light on first: without it, such pads usually send the left stick as the d-pad.
+
+Its rumble uses the commands known from the Linux driver. They have not run on a real pad from here.
+
+## Limits
+
+- Up to four pads at once, as in XInput.
+- Pads that games see as Xbox controllers already are left alone.
+- Rumble works only for pads that use the DragonRise commands. There is no standard way for the others.
+- No macros, turbo, layers, or keyboard and mouse output.
+- Controls that a pad lists as an array of pressed buttons are not read. That is common for keyboards and rare for pads.
+
+## Memory and processor time
+
+Measured in CI on x64 Windows Server 2025, over 20 seconds each, with the fake pad:
+
+| | Private memory | Working set | Processor time |
+|---|---|---|---|
+| No pad | 2.4 MB | 4.4 MB | none measured |
+| One pad, untouched | 3.4 MB | 4.7 MB | 0 to 16 ms |
+| One pad, stick moving all the time | 3.4 MB | 4.7 MB | 16 to 156 ms, under 1% of one core |
+
+Windows counts processor time in steps of about 16 ms. A console window, when there is one, is a separate program with its own memory. That server has no driver for Xbox pads, so the last step into XInput is missing from these numbers; it happens outside bloodmap.
+
+One thread sleeps until Windows has a report, a rumble request or a device change. Reports that change nothing go no further.
+
+## Work on it
+
+```sh
+blood check
+blood test
+blood lint
+blood build bloodmap.main -o bloodmap
+```
+
+[AGENTS.md](AGENTS.md) has the layout and the rules, and [UPSTREAM.md](UPSTREAM.md) what came up with Blood itself.
+
+Bloodmap talks to ViGEmBus directly instead of through ViGEmClient. That library is C++ and would have to be built and shipped along, while the driver needs only five kinds of request, each a few bytes long, all in its public header.
+
+## Licence and credits
+
+[MIT](LICENSE), the same licence as Blood. The virtual pad is the work of [ViGEmBus](https://github.com/nefarius/ViGEmBus) by Nefarius. [THIRD-PARTY.md](THIRD-PARTY.md) lists everything this was built with and learned from.
