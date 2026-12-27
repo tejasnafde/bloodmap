@@ -38,7 +38,7 @@ jobs:
       - name: Install Blood
         run: |
           $script = "$env:RUNNER_TEMP\install.ps1"
-          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script -MaximumRetryCount 5 -RetryIntervalSec 5
           if ((Get-FileHash $script).Hash -ne $env:BLOOD_INSTALLER_SHA256) { throw 'The Blood installer changed' }
           & $script -Version $env:BLOOD_VERSION -ExpectedSha256 $env:BLOOD_ARCHIVE_SHA256 -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
           "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
@@ -101,7 +101,7 @@ jobs:
       - name: Install the ViGEmBus driver
         run: |
           $setup = "$env:RUNNER_TEMP\vigembus.exe"
-          Invoke-WebRequest 'https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe' -OutFile $setup
+          Invoke-WebRequest 'https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe' -OutFile $setup -MaximumRetryCount 5 -RetryIntervalSec 5
           if ((Get-FileHash $setup).Hash -ne '89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A') { throw 'The ViGEmBus installer changed' }
           $p = Start-Process $setup -ArgumentList '/exenoui', '/qn', '/norestart' -PassThru
           if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'The installer did not finish' }
