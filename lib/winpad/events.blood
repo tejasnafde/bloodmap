@@ -1,0 +1,166 @@
+/// Events, waiting, and requests that finish later. Nothing in bloodmap polls: the program sleeps in
+/// `Waiter.wait` until Windows has something for it.
+namespace winpad
+
+/// Memory that stays where it is while Windows works on a request: an `OVERLAPPED`, then a buffer.
+@derive(Copy)
+priv struct Request { block: Addr, event: u64, size: u32 }
+
+priv const OVERLAPPED_SIZE: u64 = 32
+
+priv fn request_new(size: u32) -> Option<Request> needs { Kernel } {
+    // 8 asks for zeroed memory.
+    let .Some(block) = Kernel.alloc(Kernel.heap(), 8, OVERLAPPED_SIZE + size.to_u64()) else { return .None }
+    let event = Kernel.create_event(.None, 1, 0, .None)
+    if event == 0 {
+        let _ = Kernel.free(Kernel.heap(), 0, .Some(block))
+        return .None
+    }
+    // `OVERLAPPED.hEvent` is the last field.
+    let bytes = std.bytes.Bytes.with_capacity(8)
+    bytes.push_u64_le(event)
+    Kernel.copy_in(Addr { raw: block.raw + 24 }, bytes.view_of(), 8)
+    .Some(Request { block, event, size })
+}
+
+/// Cancels the request on `file` if it still runs, waits for that, and frees the memory.
+priv fn request_free(r: Request, file: u64, pending: bool) needs { Kernel } {
+    if pending {
+        let done: u32 = 0
+        let _ = Kernel.cancel(file, .Some(r.block))
+        let _ = Kernel.result(file, .Some(r.block), mut done, 1)
+    }
+    let _ = Kernel.close(r.event)
+    let _ = Kernel.free(Kernel.heap(), 0, .Some(r.block))
+}
+
+priv fn Request.buffer(r: Request) -> Addr { Addr { raw: r.block.raw + OVERLAPPED_SIZE } }
+
+/// Sends a request to a driver and returns while it runs. The answer overwrites the input.
+priv fn request_control(r: Request, device: u64, code: u32, input: [u8], answers: bool) -> bool needs { Kernel } {
+    let size = input.len().to_u32()
+    if size > r.size { return false }
+    let done: u32 = 0
+    Kernel.copy_in(r.buffer(), input, input.len())
+    let at: Option<Addr> = .Some(r.buffer())
+    let ok = Kernel.control(device, code, at, size, if answers { at } else { .None }, if answers { size } else { 0 }, mut done, .Some(r.block))
+    ok != 0 || Kernel.last_error() == ERROR_IO_PENDING
+}
+
+/// The bytes a finished request moved, or `.None` when it failed. With `wait` it blocks until then.
+priv fn request_result(r: Request, file: u64, wait: bool) -> Option<u32> needs { Kernel } {
+    let done: u32 = 0
+    if Kernel.result(file, .Some(r.block), mut done, if wait { 1 } else { 0 }) == 0 { .None } else { .Some(done) }
+}
+
+/// Everything the program waits for.
+pub struct Waiter {
+    priv handles: Vec<u64>
+    priv stop: u64
+    priv arrival: u64
+    priv watcher: u64
+}
+
+/// Why `Waiter.wait` returned.
+@derive(Copy, Eq, Show)
+pub enum Wake {
+    /// `bloodmap stop`, Ctrl+C or a closing console.
+    Stop,
+    /// A HID device came or went.
+    Devices,
+    /// The event at this place in the list that was given to `wait`.
+    Ready { index: u64 },
+    Timeout,
+}
+
+/// Starts watching. `.None` when another bloodmap already runs in this session.
+pub fn Waiter.open(only_one: bool) -> Option<Waiter> needs { Kernel, Devices } {
+    let stop = if only_one { Kernel.create_named_event(.None, 1, 0, c"Local\\bloodmap-stop") } else { Kernel.create_event(.None, 1, 0, .None) }
+    if stop == 0 { return .None }
+    if only_one {
+        if Kernel.last_error() == ERROR_ALREADY_EXISTS {
+            let _ = Kernel.close(stop)
+            return .None
+        }
+        let _ = Kernel.set_ctrl_handler(.Some(Kernel.ctrl_handler()), 1)
+    }
+    let arrival = Kernel.create_event(.None, 0, 0, .None)
+    let watcher: u64 = 0
+    let _ = Devices.watch(hid_filter(), arrival, Devices.device_handler(), mut watcher)
+    .Some(Waiter { handles: [], stop, arrival, watcher })
+}
+
+/// Whether Windows tells about new devices. If not, `run` has to look from time to time.
+pub fn Waiter.sees_devices(w: Waiter) -> bool { w.watcher != 0 }
+
+/// Stops watching.
+pub fn Waiter.close(move w: Waiter) needs { Kernel, Devices } {
+    // This waits for a callback that is still running, so the event can go afterwards.
+    if w.watcher != 0 { let _ = Devices.unwatch(w.watcher) }
+    let _ = Kernel.close(w.arrival)
+    let _ = Kernel.close(w.stop)
+}
+
+/// Sleeps until something happens or `ms` milliseconds pass. `.None` sleeps without a limit.
+pub fn Waiter.wait(mut w: Waiter, events: [u64], ms: Option<u32>) -> Wake needs { Kernel } {
+    w.handles.clear()
+    w.handles.push(w.stop)
+    w.handles.push(w.arrival)
+    for e in events { w.handles.push(e) }
+    let got = Kernel.wait_any(w.handles.len().to_u32(), w.handles.view_of(), 0, ms ?? FOREVER).to_u64()
+    if got == 0 { return .Stop }
+    if got == 1 { return .Devices }
+    if got < w.handles.len() { return .Ready { index: got - 2 } }
+    if got == 258 { return .Timeout }
+    // Waiting failed, which only a broken handle does. Stopping beats spinning.
+    .Stop
+}
+
+/// Asks a running bloodmap to stop. False when there is none.
+pub fn ask_to_stop() -> bool needs { Kernel } {
+    // 2 is EVENT_MODIFY_STATE.
+    let event = Kernel.open_named_event(2, 0, c"Local\\bloodmap-stop")
+    if event == 0 { return false }
+    let _ = Kernel.set_event(event)
+    let _ = Kernel.close(event)
+    true
+}
+
+/// `CM_NOTIFY_FILTER` for every HID device: 416 bytes, with the class at 16.
+priv fn hid_filter() -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(416)
+    b.push_u32_le(416)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    let g = hid_class()
+    b.push_u32_le(g.a)
+    b.push_u16_le(g.b)
+    b.push_u16_le(g.c)
+    b.push_bytes(g.d)
+    b.resize(416, 0)
+    b.into_vec()
+}
+
+/// Windows calls this on a thread of its own when a device comes or goes. `context` is an event.
+@c_fn("bloodmap_on_device")
+priv fn on_device(_watcher: u64, context: u64, _action: u32, _data: u64, _size: u32) -> u32 {
+    if std.os.target() is .Windows {
+        provide { Kernel } { let _ = Kernel.set_event(context) }
+    }
+    0
+}
+
+/// Windows calls this on a thread of its own for Ctrl+C and for a closing console.
+@c_fn("bloodmap_on_ctrl")
+priv fn on_ctrl(kind: u32) -> i32 {
+    if std.os.target() is .Windows {
+        provide { Kernel } {
+            let _ = ask_to_stop()
+            // Windows ends the program when this returns for a closing console (2), so leave the
+            // main thread time to stop the motors and remove the virtual pads.
+            if kind >= 2 { Kernel.sleep(1500) }
+        }
+    }
+    1
+}

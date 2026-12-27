@@ -1,0 +1,52 @@
+namespace bloodmap
+
+/// Exits with 0 when all went well, 1 for a problem that was printed, and 2 for a wrong command line.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let o = read_options(std.os.args())
+    if o.command == .Help {
+        say(HELP)
+        return 2
+    }
+    let folder = profile_folder(o)
+    if o.command == .Profile { return print_profile(o, folder) }
+    if !(std.os.target() is .Windows) {
+        std.sys.Stdio.eprintln("bloodmap works on Windows only")
+        return 1
+    }
+    provide { winpad.Windows } {
+        match o.command {
+            .List => {
+                list_pads(folder)
+                0
+            }
+            .Learn => learn_pad(o, folder),
+            .Run => run_pads(o, move folder),
+            .Show => show_pad(o, folder),
+            .Stop => {
+                let was_running = winpad.ask_to_stop()
+                say(if was_running { "Asked bloodmap to stop" } else { "bloodmap does not run" })
+                0
+            }
+            .Help | .Profile => 2,
+        }
+    }
+}
+
+priv fn print_profile(o: Options, folder: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let id = o.device ?? (0, 0)
+    match load_profile(folder, id.0, id.1) {
+        .Ok(.Some(l)) => {
+            say("# From: ${l.from}")
+            say(l.profile.text())
+            0
+        }
+        .Ok(.None) => {
+            std.sys.Stdio.eprintln("There is no profile for ${remap.id_text(id.0, id.1)}")
+            1
+        }
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            1
+        }
+    }
+}

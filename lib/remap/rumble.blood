@@ -1,0 +1,20 @@
+/// The output reports that run a pad's motors.
+namespace remap
+
+/// The reports to send, in order, each `len` bytes with the id byte. Empty when the pad cannot rumble.
+/// `strong` is the heavy motor and `weak` the light one.
+pub fn rumble_reports(motors: Motors, strong: u8, weak: u8, len: u64) -> Vec<Vec<u8>> {
+    // The DragonRise report has seven bytes after the id.
+    if motors == .None || len < 8 { return [] }
+    if strong == 0 && weak == 0 { return [report(len, [0xF3, 0, 0, 0, 0])] }
+    // The pad is said to run the wrong motor at full speed for a weak value of exactly 10.
+    let light: u8 = if weak == 10 { 11 } else { weak }
+    // First the speeds, then the command that starts the motors.
+    [report(len, [0x51, 0, light, 0, strong]), report(len, [0xFA, 0xFE, 0, 0, 0])]
+}
+
+priv fn report(len: u64, head: [u8; 5]) -> Vec<u8> {
+    let r = Vec.filled<u8>(len, 0)
+    for i in 0..5u64 { r[i + 1] = head[i] }
+    r
+}

@@ -1,0 +1,82 @@
+/// Reads the structures hid.dll fills in. Windows keeps the report descriptor to itself and answers
+/// questions about it instead; `winpad` asks and this file decodes. Offsets are from `hidpi.h`.
+namespace remap
+
+/// `HIDP_CAPS`, the parts used here.
+@derive(Copy, Eq, Show)
+pub struct HidCaps {
+    /// The collection's usage, page in the high half.
+    pub usage: u32
+    pub input_len: u32
+    pub output_len: u32
+    pub button_caps: u32
+    pub value_caps: u32
+}
+
+/// The size of `HIDP_CAPS`.
+pub const HID_CAPS_SIZE: u64 = 64
+/// The size of `HIDP_BUTTON_CAPS` and of `HIDP_VALUE_CAPS`.
+pub const HID_ITEM_SIZE: u64 = 72
+
+/// Decodes `HIDP_CAPS`.
+pub fn read_caps(b: [u8]) -> HidCaps {
+    HidCaps {
+        usage: (word(b, 2) << 16) | word(b, 0)
+        input_len: word(b, 4), output_len: word(b, 6)
+        button_caps: word(b, 46), value_caps: word(b, 48)
+    }
+}
+
+/// A run of controls. `index` is the data index of the first.
+@derive(Copy, Eq, Show)
+pub struct HidItem {
+    pub page: u32
+    pub first: u32
+    pub last: u32
+    pub index: u32
+    pub report_id: u8
+    pub size: u32
+    pub min: i32
+    pub max: i32
+    /// A second name for a control that is already listed.
+    pub is_alias: bool
+    pub is_absolute: bool
+}
+
+/// Decodes item `at` of an array of `HIDP_BUTTON_CAPS`.
+pub fn read_button_item(b: [u8], at: u64) -> HidItem {
+    let i = item(b, at)
+    HidItem { size: 1, min: 0, max: 1, ..i }
+}
+
+/// Decodes item `at` of an array of `HIDP_VALUE_CAPS`.
+pub fn read_value_item(b: [u8], at: u64) -> HidItem {
+    let o = at * HID_ITEM_SIZE
+    let i = item(b, at)
+    HidItem { size: word(b, o + 18), min: number(b, o + 40), max: number(b, o + 44), ..i }
+}
+
+priv fn item(b: [u8], at: u64) -> HidItem {
+    let o = at * HID_ITEM_SIZE
+    let first = word(b, o + 56)
+    let range = b[o + 12] != 0
+    HidItem {
+        page: word(b, o), first, last: if range { word(b, o + 58) } else { first }, index: word(b, o + 68)
+        report_id: b[o + 2], size: 0, min: 0, max: 0, is_alias: b[o + 3] != 0, is_absolute: b[o + 15] != 0
+    }
+}
+
+/// The lowest bit that is set in a report after its id byte.
+pub fn first_bit(report: [u8]) -> Option<u32> {
+    for i in 1..report.len() {
+        for bit in 0..8u32 { if report[i].to_u32() >> bit & 1 == 1 { return .Some(i.to_u32() * 8 + bit) } }
+    }
+    .None
+}
+
+priv fn word(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) }
+
+priv fn number(b: [u8], at: u64) -> i32 {
+    let raw = (word(b, at) | (word(b, at + 2) << 16)).to_i64()
+    (if raw >= 0x8000_0000 { raw - 0x1_0000_0000 } else { raw }).to_i32()
+}

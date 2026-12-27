@@ -1,0 +1,165 @@
+/// Works out a profile by asking for one control after another. It only sees readings, so tests can
+/// play the part of the pad and of the person holding it.
+namespace remap
+
+/// What kind of control a question is about.
+@derive(Copy, Eq, Show)
+priv enum Kind { Press, Pull, Push }
+
+/// One question.
+@derive(Copy)
+pub struct Question { pub target: Target, pub ask: str, priv kind: Kind }
+
+priv fn question(at: u64) -> Option<Question> {
+    let q: (Target, str, Kind) = match at {
+        0 => (.A, "press A (the lower face button)", .Press),
+        1 => (.B, "press B (the right face button)", .Press),
+        2 => (.X, "press X (the left face button)", .Press),
+        3 => (.Y, "press Y (the upper face button)", .Press),
+        4 => (.Lb, "press the left shoulder button (LB, L1)", .Press),
+        5 => (.Rb, "press the right shoulder button (RB, R1)", .Press),
+        6 => (.LeftTrigger, "press the left trigger fully (LT, L2)", .Pull),
+        7 => (.RightTrigger, "press the right trigger fully (RT, R2)", .Pull),
+        8 => (.Back, "press Back (Select)", .Press),
+        9 => (.Start, "press Start", .Press),
+        10 => (.Ls, "press the left stick in", .Press),
+        11 => (.Rs, "press the right stick in", .Press),
+        12 => (.Up, "press the d-pad up", .Press),
+        13 => (.Down, "press the d-pad down", .Press),
+        14 => (.Left, "press the d-pad left", .Press),
+        15 => (.Right, "press the d-pad right", .Press),
+        16 => (.LeftX, "move the left stick right", .Push),
+        17 => (.LeftY, "move the left stick up", .Push),
+        18 => (.RightX, "move the right stick right", .Push),
+        19 => (.RightY, "move the right stick up", .Push),
+        20 => (.Guide, "press Home (Guide), if the pad has one", .Press),
+        _ => return .None,
+    }
+    .Some(Question { target: q.0, ask: q.1, kind: q.2 })
+}
+
+/// What a reading led to.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    /// Nothing yet, or the control is still held.
+    Waiting,
+    /// The question is answered and the next one is up.
+    Learned { target: Target, source: Source },
+    /// That control already answered an earlier question, so this one stays up.
+    Taken { target: Target },
+}
+
+/// The questions and the answers so far.
+pub struct Learner {
+    pub profile: Profile
+    priv layout: Layout
+    priv rest: Input
+    priv at: u64
+    priv found: Option<Source>
+    priv score: f32
+}
+
+/// Starts with the first question. `rest` is what the pad reads while nobody touches it.
+pub fn Learner.new(move profile: Profile, move layout: Layout, rest: Input) -> Learner {
+    Learner { profile, layout, rest, at: 0, found: .None, score: 0.0 }
+}
+
+/// The question that is up, or `.None` when all are done.
+pub fn Learner.question(l: Learner) -> Option<Question> { question(l.at) }
+
+/// Leaves the control unmapped and goes on.
+pub fn Learner.skip(mut l: Learner) {
+    if question(l.at) is .Some(q) { l.profile.bindings.retain { b => b.target != q.target } }
+    l.next()
+}
+
+priv fn Learner.next(mut l: Learner) {
+    l.at += 1
+    l.found = .None
+    l.score = 0.0
+}
+
+/// Looks at a reading. An answer counts once everything is let go, so that the strongest movement
+/// wins and not the first.
+pub fn Learner.observe(mut l: Learner, now: Input) -> Outcome {
+    let .Some(q) = question(l.at) else { return .Waiting }
+    l.look(q.kind, now)
+    let .Some(source) = l.found else { return .Waiting }
+    if !l.is_quiet(now) { return .Waiting }
+    for b in l.profile.bindings {
+        if same_control(b.source, source) && b.target != q.target {
+            l.found = .None
+            l.score = 0.0
+            return .Taken { target: b.target }
+        }
+    }
+    l.profile.bind(q.target, source)
+    l.next()
+    .Learned { target: q.target, source }
+}
+
+/// Keeps the best candidate. Scores: a trigger that moves an axis and a button is analog, so there
+/// the axis wins; for a button it is the other way round.
+priv fn Learner.look(mut l: Learner, kind: Kind, now: Input) {
+    if kind != .Push {
+        let fresh = now.buttons & ~l.rest.buttons
+        if fresh != 0 { l.offer(.Button { number: lowest(fresh) }, if kind == .Pull { 0.5 } else { 9.0 }) }
+        let hat = now.hat & ~l.rest.hat
+        if hat == 1 || hat == 2 || hat == 4 || hat == 8 { l.offer(.Hat { direction: hat }, 8.0) }
+    }
+    for i in 0..l.layout.axes.len() {
+        let moved = now.axes[i] - l.rest.axes[i]
+        let size = moved.abs()
+        if size > 0.6 {
+            let f = l.layout.axes[i]
+            let up = moved > 0.0
+            // A control that rests at one end uses the whole axis. One that rests in the middle uses a half.
+            let whole = kind == .Push || l.rest.axes[i].abs() > 0.8
+            let part: Part = if whole { .Whole } else if up { .Above } else { .Below }
+            l.offer(.Axis { usage: f.usage, nth: l.nth(i), part, invert: whole && !up }, size)
+        }
+    }
+}
+
+priv fn Learner.offer(mut l: Learner, s: Source, score: f32) {
+    if score > l.score {
+        l.found = .Some(s)
+        l.score = score
+    }
+}
+
+/// 0 for the only axis with its usage, otherwise its number among them.
+priv fn Learner.nth(l: Learner, at: u64) -> u32 {
+    let total: u32 = 0
+    let mine: u32 = 0
+    for i in 0..l.layout.axes.len() {
+        if l.layout.axes[i].usage == l.layout.axes[at].usage {
+            total += 1
+            if i <= at { mine += 1 }
+        }
+    }
+    if total > 1 { mine } else { 0 }
+}
+
+priv fn Learner.is_quiet(l: Learner, now: Input) -> bool {
+    if now.buttons & ~l.rest.buttons != 0 || now.hat & ~l.rest.hat != 0 { return false }
+    for i in 0..l.layout.axes.len() {
+        if (now.axes[i] - l.rest.axes[i]).abs() > 0.3 { return false }
+    }
+    true
+}
+
+priv fn lowest(bits: u64) -> u32 {
+    let n: u32 = 1
+    while bits >> (n - 1).to_u64() & 1 == 0 { n += 1 }
+    n
+}
+
+/// Whether two sources are the same physical movement. The two halves of an axis are not.
+priv fn same_control(a: Source, b: Source) -> bool {
+    match (a, b) {
+        (.Axis { usage: u, nth: n, part: p, .. }, .Axis { usage: v, nth: m, part: q, .. }) =>
+            u == v && n == m && (p == q || p == .Whole || q == .Whole),
+        _ => a == b,
+    }
+}

@@ -1,0 +1,152 @@
+/// Reads a HID report descriptor, the bytes with which a pad describes its own reports.
+/// Windows does not give programs these bytes, so `run` builds its `Layout` through hid.dll. This
+/// parser serves descriptors recorded elsewhere, and the tests.
+namespace remap
+
+/// The descriptor cannot be read. `at` is the byte where that showed.
+@derive(Copy, Eq, Show)
+pub struct BadDescriptor { pub at: u64 }
+
+/// Values that stay in force until changed.
+@derive(Copy)
+priv struct Globals { page: u32 = 0, min: i32 = 0, max: i32 = 0, size: u32 = 0, count: u32 = 0, id: u8 = 0 }
+
+/// How many bits the reports with one id have so far.
+@derive(Copy)
+priv struct Used { id: u8, input: u32 = 8, output: u32 = 8 }
+
+/// The controls of every joystick and gamepad collection in the descriptor.
+pub fn parse_descriptor(d: [u8]) -> Layout fails { BadDescriptor } {
+    let layout = Layout.new()
+    let now = Globals {}
+    let saved: Vec<Globals> = []
+    let used: Vec<Used> = [Used { id: 0 }]
+    let usages: Vec<u32> = []
+    let low: Option<u32> = .None
+    let depth: u64 = 0
+    let wanted = false
+    let at: u64 = 0
+    while at < d.len() {
+        let head = d[at]
+        if head == 0xFE {
+            // A long item. None are defined, so skip it.
+            if at + 1 >= d.len() { fail BadDescriptor { at } }
+            at += 3 + d[at + 1].to_u64()
+            continue
+        }
+        let n: u64 = if head & 3 == 3 { 4 } else { (head & 3).to_u64() }
+        if at + 1 + n > d.len() { fail BadDescriptor { at } }
+        let raw = bits_at(d[at + 1..at + 1 + n], 0, (n * 8).to_u32())
+        let signed = sign_extend(raw, n)
+        match head & 0xFC {
+            0x04 => { now.page = raw }
+            0x14 => { now.min = signed }
+            0x24 => { now.max = signed }
+            0x74 => {
+                if raw > 1024 { fail BadDescriptor { at } }
+                now.size = raw
+            }
+            0x84 => {
+                if raw == 0 || raw > 255 { fail BadDescriptor { at } }
+                now.id = raw.to_u8()
+            }
+            0x94 => {
+                if raw > 4096 { fail BadDescriptor { at } }
+                now.count = raw
+            }
+            0xA4 => { saved.push(now) }
+            0xB4 => {
+                if saved.len() == 0 { fail BadDescriptor { at } }
+                now = saved[saved.len() - 1]
+                saved.truncate(saved.len() - 1)
+            }
+            0x08 => { usages.push(full_usage(raw, n, now.page)) }
+            0x18 => { low = .Some(full_usage(raw, n, now.page)) }
+            0x28 => {
+                let high = full_usage(raw, n, now.page)
+                if low is .Some(first) {
+                    if high < first || high - first > 1024 { fail BadDescriptor { at } }
+                    for u in first..=high { usages.push(u) }
+                }
+                low = .None
+            }
+            0xA0 => {
+                if depth == 0 {
+                    let kind = if usages.len() > 0 { usages[0] } else { 0 }
+                    wanted = is_pad(kind)
+                }
+                depth += 1
+                usages.clear()
+                low = .None
+            }
+            0xC0 => {
+                if depth == 0 { fail BadDescriptor { at } }
+                depth -= 1
+                usages.clear()
+                low = .None
+            }
+            0x80 | 0x90 | 0xB0 => {
+                let slot = slot_for(mut used, now.id)
+                let kind = head & 0xFC
+                if kind == 0x80 {
+                    // Bit 0: padding. Bit 1 clear: a list of pressed keys, as on keyboards. Bit 2: relative.
+                    if wanted && raw & 7 == 2 && now.size >= 1 && now.size <= 32 {
+                        add_fields(mut layout, now, usages.view_of(), used[slot].input)
+                    }
+                    used[slot].input += now.size * now.count
+                    if wanted { layout.input_len = std.num.max(layout.input_len, bytes_for(used[slot].input)) }
+                }
+                if kind == 0x90 {
+                    used[slot].output += now.size * now.count
+                    if wanted { layout.output_len = std.num.max(layout.output_len, bytes_for(used[slot].output)) }
+                }
+                usages.clear()
+                low = .None
+            }
+            _ => {}
+        }
+        at += 1 + n
+    }
+    if depth != 0 { fail BadDescriptor { at } }
+    layout.sort()
+    layout
+}
+
+/// Whether a top level collection is a joystick or a gamepad.
+pub fn is_pad(usage: u32) -> bool { usage == 0x0001_0004 || usage == 0x0001_0005 }
+
+priv fn add_fields(mut layout: Layout, now: Globals, usages: [u32], start: u32) {
+    if usages.len() == 0 { return }
+    for i in 0..now.count.to_u64() {
+        // When there are fewer usages than values, the last one repeats.
+        let usage = usages[std.num.min(i, usages.len() - 1)]
+        layout.add(Field {
+            report_id: now.id, bit: start + i.to_u32() * now.size, size: now.size
+            min: now.min, max: now.max, usage
+        })
+    }
+}
+
+priv fn slot_for(mut used: Vec<Used>, id: u8) -> u64 {
+    for i in 0..used.len() { if used[i].id == id { return i } }
+    used.push(Used { id })
+    used.len() - 1
+}
+
+priv fn bytes_for(bits: u32) -> u32 { (bits + 7) / 8 }
+
+/// A four byte usage carries its own page.
+priv fn full_usage(raw: u32, bytes: u64, page: u32) -> u32 {
+    if bytes == 4 { raw } else { ((page & 0xFFFF) << 16) | raw }
+}
+
+priv fn sign_extend(raw: u32, bytes: u64) -> i32 {
+    let v = raw.to_i64()
+    let wide = match bytes {
+        1 => if raw >= 0x80 { v - 0x100 } else { v },
+        2 => if raw >= 0x8000 { v - 0x1_0000 } else { v },
+        4 => if raw >= 0x8000_0000 { v - 0x1_0000_0000 } else { v },
+        _ => 0,
+    }
+    wide.to_i32()
+}

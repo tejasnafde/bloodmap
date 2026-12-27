@@ -1,0 +1,145 @@
+# Builds and tests on Windows. The second job installs the ViGEmBus driver on the throwaway runner and tests
+# the real path with a fake pad: HID report, bloodmap, virtual Xbox pad, XInput.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.23
+  # The digests of that release's Windows archive and of its installer script.
+  BLOOD_ARCHIVE_SHA256: 5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
+  BLOOD_INSTALLER_SHA256: 68054b2c7d02595580bd62ad697130fba586b082cade2b52a941c9aac8bab69a
+
+jobs:
+  windows:
+    # This image has Clang, lld-link, the C++ build tools and a Windows 11 SDK.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        run: |
+          $script = "$env:RUNNER_TEMP\install.ps1"
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script
+          if ((Get-FileHash $script).Hash -ne $env:BLOOD_INSTALLER_SHA256) { throw 'The Blood installer changed' }
+          & $script -Version $env:BLOOD_VERSION -ExpectedSha256 $env:BLOOD_ARCHIVE_SHA256 -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+          'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        run: blood test
+
+      - name: Lint
+        run: blood lint
+
+      - name: Build
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          blood build bloodmap.main -o out\bloodmap.exe
+          if ($LASTEXITCODE) { exit 1 }
+          blood build fakepad.main -o out\fakepad.exe
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item out\*.exe | Select-Object Name, Length
+          llvm-readobj --coff-imports out\bloodmap.exe | Select-String 'Name:'
+
+      - name: Run without a controller
+        run: |
+          out\bloodmap.exe list
+          if ($LASTEXITCODE) { exit 1 }
+          out\bloodmap.exe profile 0079:0006
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloodmap-windows
+          path: out/bloodmap.exe
+          retention-days: 90
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-tools
+          path: out
+          retention-days: 7
+
+  driver:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: test-tools
+          path: out
+
+      - name: Install the ViGEmBus driver
+        run: |
+          $setup = "$env:RUNNER_TEMP\vigembus.exe"
+          Invoke-WebRequest 'https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne '89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A') { throw 'The ViGEmBus installer changed' }
+          $p = Start-Process $setup -ArgumentList '/exenoui', '/qn', '/norestart' -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'The installer did not finish' }
+          "installer exit code $($p.ExitCode)"
+          Get-PnpDevice -FriendlyName '*Virtual Gamepad*' | Format-Table Status, Class, FriendlyName, InstanceId
+
+      - name: Test with a fake pad
+        run: |
+          $run = Start-Process out\bloodmap.exe -ArgumentList 'run', '--verbose', '--profiles', 'apps\fakepad\profiles' -PassThru -NoNewWindow -RedirectStandardOutput run.log -RedirectStandardError run.err
+          Start-Sleep 2
+          out\fakepad.exe check
+          $failed = $LASTEXITCODE
+          out\bloodmap.exe stop
+          if (-not $run.WaitForExit(5000)) { 'FAIL  bloodmap did not stop'; $failed = 1; $run.Kill() }
+          'bloodmap printed:'
+          Get-Content run.log, run.err
+          if (-not (Select-String -Quiet 'rumble strong 200 weak 100' run.log)) { 'FAIL  no rumble request arrived'; $failed = 1 }
+          exit $failed
+
+      - name: Measure memory and processor time
+        run: |
+          $run = Start-Process out\bloodmap.exe -ArgumentList 'run', '--profiles', 'apps\fakepad\profiles' -PassThru -NoNewWindow -RedirectStandardOutput run2.log
+          function Measure-Run($name, $seconds) {
+            $run.Refresh(); $before = $run.TotalProcessorTime.TotalMilliseconds
+            Start-Sleep $seconds
+            $run.Refresh(); $used = $run.TotalProcessorTime.TotalMilliseconds - $before
+            '{0}: private {1:N2} MB, working set {2:N2} MB, threads {3}, processor {4:N1} ms in {5} s ({6:N3}% of one core)' -f $name, ($run.PrivateMemorySize64 / 1MB), ($run.WorkingSet64 / 1MB), $run.Threads.Count, $used, $seconds, ($used / $seconds / 10)
+          }
+          Start-Sleep 2
+          Measure-Run 'no pad' 20
+          $pad = Start-Process out\fakepad.exe -ArgumentList 'hold', '30' -PassThru -NoNewWindow
+          Start-Sleep 5
+          Measure-Run 'idle pad' 20
+          $pad.WaitForExit()
+          $pad = Start-Process out\fakepad.exe -ArgumentList 'play', '30' -PassThru -NoNewWindow
+          Start-Sleep 5
+          Measure-Run 'moving pad' 20
+          $pad.WaitForExit()
+          out\bloodmap.exe stop
+          if (-not $run.WaitForExit(5000)) { throw 'bloodmap did not stop' }
+          Get-Content run2.log

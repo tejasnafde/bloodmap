@@ -1,0 +1,158 @@
+namespace remap
+
+/// Synthetic: 4 axes of 8 bits, one hat, 12 buttons, no report id.
+priv fn plain_pad() -> Vec<u8> {
+    [
+        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01,
+        0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x04,
+        0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35, 0x81, 0x02,
+        0x25, 0x07, 0x75, 0x04, 0x95, 0x01, 0x09, 0x39, 0x81, 0x42,
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x0C, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0C, 0x81, 0x02,
+        0xC0,
+    ]
+}
+
+/// The shape of the 101 byte descriptor of the generic DragonRise pad, 0079:0006. The sizes, the hat,
+/// the buttons and the output report follow the copy in a 2015 Linux patch. That patch changed the
+/// five axis usages; the ones here are written from how the original is described, with "z" twice.
+/// Not recorded from the owner's pad.
+priv fn dragonrise_pad() -> Vec<u8> {
+    [
+        0x05, 0x01, 0x09, 0x04, 0xA1, 0x01, 0xA1, 0x02, 0x75, 0x08, 0x95, 0x05, 0x15, 0x00, 0x26, 0xFF, 0x00,
+        0x35, 0x00, 0x46, 0xFF, 0x00, 0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x32, 0x09, 0x35, 0x81, 0x02,
+        0x75, 0x04, 0x95, 0x01, 0x25, 0x07, 0x46, 0x3B, 0x01, 0x65, 0x14, 0x09, 0x39, 0x81, 0x42, 0x65, 0x00,
+        0x75, 0x01, 0x95, 0x0C, 0x25, 0x01, 0x45, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x0C, 0x81, 0x02,
+        0x06, 0x00, 0xFF, 0x75, 0x01, 0x95, 0x08, 0x25, 0x01, 0x45, 0x01, 0x09, 0x01, 0x81, 0x02, 0xC0,
+        0xA1, 0x02, 0x75, 0x08, 0x95, 0x07, 0x46, 0xFF, 0x00, 0x26, 0xFF, 0x00, 0x09, 0x02, 0x91, 0x02, 0xC0,
+        0xC0,
+    ]
+}
+
+/// A gamepad with report ids, signed 16 bit axes, a keyboard in front of it and a pushed state.
+priv fn busy_pad() -> Vec<u8> {
+    [
+        // A keyboard collection, which must be ignored.
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7,
+        0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xC0,
+        // The pad: id 2 has buttons, 4 bits of padding and two axes. Id 3 has the triggers.
+        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x02,
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x04, 0x95, 0x04, 0x81, 0x02, 0x95, 0x04, 0x81, 0x03,
+        0xA4, 0x05, 0x01, 0x16, 0x00, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02,
+        0x09, 0x30, 0x09, 0x31, 0x81, 0x02, 0xB4,
+        0x85, 0x03, 0x05, 0x02, 0x26, 0xFF, 0x03, 0x75, 0x0A, 0x95, 0x02, 0x09, 0xC5, 0x09, 0xC4, 0x81, 0x02,
+        0x75, 0x04, 0x95, 0x01, 0x81, 0x03, 0xC0,
+    ]
+}
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "a plain pad with 4 axes, a hat and 12 buttons" {
+    let l = parse_descriptor(plain_pad())?
+    assert l.axes.len() == 4 && l.hats.len() == 1 && l.buttons.len() == 12
+    assert l.input_len == 7 && l.output_len == 0
+    assert l.axes[0] == Field { bit: 8, size: 8, min: 0, max: 255, usage: 0x0001_0030 }
+    assert l.hats[0].bit == 40 && l.buttons[0].bit == 44 && l.buttons[11].bit == 55
+    assert l.axis_label(2) == "z" && l.axis_label(3) == "rz"
+
+    let now = Input.rest()
+    l.read([0, 255, 0, 128, 64, 0x10 | 0x02, 0x80], mut now)
+    assert now.axes[0] == 1.0 && now.axes[1] == -1.0 && near(now.axes[2], 0.0) && near(now.axes[3], -0.5)
+    assert now.hat == HAT_RIGHT && now.buttons == 1 | (1u64 << 11)
+}
+
+test "the DragonRise shape has two z axes and a seven byte output report" {
+    let d = dragonrise_pad()
+    assert d.len() == 101
+    let l = parse_descriptor(d)?
+    assert l.axes.len() == 5 && l.buttons.len() == 12 && l.hats.len() == 1
+    assert l.input_len == 9 && l.output_len == 8
+    assert l.axis_label(0) == "x" && l.axis_label(2) == "z.1" && l.axis_label(3) == "z.2" && l.axis_label(4) == "rz"
+}
+
+test "report ids, signed axes, padding, push and pop" {
+    let l = parse_descriptor(busy_pad())?
+    assert l.buttons.len() == 4 && l.axes.len() == 4 && l.hats.len() == 0
+    assert l.axis_label(0) == "x" && l.axis_label(2) == "brake" && l.axis_label(3) == "accelerator"
+    let now = Input.rest()
+    l.read([2, 0xF5, 0x00, 0x80, 0xFF, 0x7F], mut now)
+    assert now.buttons == 5 && now.axes[0] == -1.0 && now.axes[1] == 1.0
+    // The other report leaves the buttons and the stick alone.
+    l.read([3, 0xFF, 0x03, 0x00], mut now)
+    assert now.buttons == 5 && now.axes[0] == -1.0 && now.axes[2] == 1.0 && now.axes[3] == -1.0
+    // A report id nobody declared changes nothing.
+    l.read([9, 0xFF, 0xFF, 0xFF], mut now)
+    assert now.buttons == 5
+}
+
+test "broken descriptors are refused, and never read past the end" {
+    let whole = plain_pad()
+    // Every cut ends inside a collection.
+    for n in 1..whole.len() - 1 {
+        if n >= 6 {
+            let cut = try { let _ = parse_descriptor(whole[..n])?; false } catch { BadDescriptor { .. } => true }
+            assert cut
+        }
+    }
+    assert try { let _ = parse_descriptor([0xC0])?; false } catch { BadDescriptor { .. } => true }
+    assert try { let _ = parse_descriptor([0xB4])?; false } catch { BadDescriptor { .. } => true }
+    assert try { let _ = parse_descriptor([0x26, 0xFF])?; false } catch { BadDescriptor { .. } => true }
+    assert parse_descriptor([])?.axes.len() == 0
+}
+
+test "hats with 8 and 4 directions, from 0 and from 1" {
+    let l = Layout.new()
+    l.add(Field { bit: 8, size: 4, min: 0, max: 7, usage: USAGE_HAT })
+    let now = Input.rest()
+    let seen: Vec<u8> = []
+    for v in 0..9u8 {
+        l.read([0, v], mut now)
+        seen.push(now.hat)
+    }
+    assert seen == [1, 3, 2, 6, 4, 12, 8, 9, 0]
+    l.hats[0] = Field { bit: 8, size: 4, min: 1, max: 4, usage: USAGE_HAT }
+    l.read([0, 2], mut now)
+    assert now.hat == HAT_RIGHT
+    l.read([0, 0], mut now)
+    assert now.hat == 0
+}
+
+test "bits are read across bytes, and bits past the end are 0" {
+    assert bits_at([0xF0, 0x0F], 4, 8) == 0xFF
+    assert bits_at([0x00, 0x34, 0x12], 8, 16) == 0x1234
+    assert bits_at([0xFF, 0xFF, 0xFF, 0xFF], 0, 32) == 0xFFFF_FFFF
+    assert bits_at([0xFF], 4, 8) == 0x0F
+}
+
+test "hid.dll structures decode" {
+    let caps = Vec.filled<u8>(HID_CAPS_SIZE, 0)
+    caps[0] = 4
+    caps[2] = 1
+    caps[4] = 9
+    caps[6] = 8
+    caps[46] = 2
+    caps[48] = 6
+    assert read_caps(caps) == HidCaps { usage: 0x0001_0004, input_len: 9, output_len: 8, button_caps: 2, value_caps: 6 }
+
+    let items = Vec.filled<u8>(HID_ITEM_SIZE * 2, 0)
+    let o = HID_ITEM_SIZE
+    items[o] = 9
+    items[o + 2] = 3
+    items[o + 12] = 1
+    items[o + 15] = 1
+    items[o + 56] = 1
+    items[o + 58] = 12
+    items[o + 68] = 20
+    let b = read_button_item(items, 1)
+    assert b.page == 9 && b.first == 1 && b.last == 12 && b.index == 20 && b.report_id == 3 && b.is_absolute
+    items[o + 12] = 0
+    items[o + 18] = 8
+    items[o + 40] = 0x81
+    items[o + 41] = 0xFF
+    items[o + 42] = 0xFF
+    items[o + 43] = 0xFF
+    items[o + 44] = 0x7F
+    let v = read_value_item(items, 1)
+    assert v.size == 8 && v.min == -127 && v.max == 127 && v.last == 1
+    // The id byte does not count.
+    assert first_bit([7, 0, 0x10]) == .Some(20) && first_bit([7, 0]) == .None
+}

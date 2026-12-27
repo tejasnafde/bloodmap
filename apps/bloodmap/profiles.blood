@@ -1,0 +1,38 @@
+/// Finds and saves profile files, one for each kind of pad.
+namespace bloodmap
+
+/// The folder in use.
+pub fn profile_folder(o: Options) -> str needs { std.sys.Env } {
+    if !o.folder.is_empty() { return o.folder.clone() }
+    let base = std.sys.Env.var("APPDATA") ?? "."
+    std.path.join(base, "bloodmap")
+}
+
+/// The file for one kind of pad.
+pub fn profile_path(folder: str, vendor: u16, product: u16) -> str {
+    std.path.join(folder, "${remap.id_text(vendor, product).replace(":", "-")}.profile")
+}
+
+/// Where a profile came from.
+pub struct Loaded { pub profile: remap.Profile, pub from: str }
+
+/// The user's file, or else the built in profile. A file with a mistake is an error and never falls
+/// back in silence.
+pub fn load_profile(folder: str, vendor: u16, product: u16) -> Result<Option<Loaded>, str> needs { std.sys.Fs } {
+    let path = profile_path(folder, vendor, product)
+    if std.sys.Fs.exists(path) ?? false {
+        return try {
+            let profile = remap.parse_profile(std.sys.Fs.read_text(path)?)?
+            if profile.vendor == vendor && profile.product == product {
+                .Ok(.Some(Loaded { profile: move profile, from: path.clone() }))
+            } else { .Err("$path: the device line does not match the file name") }
+        } catch {
+            remap.BadProfile { line, why } => .Err("$path, line $line: $why"),
+            std.sys.IoError { .. } => .Err("$path cannot be read"),
+            std.Malformed { .. } => .Err("$path is not text"),
+        }
+    }
+    let known = remap.built_in(vendor, product)
+    if move known is .Some(profile) { return .Ok(.Some(Loaded { profile: move profile, from: "built in" })) }
+    .Ok(.None)
+}

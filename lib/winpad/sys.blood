@@ -1,0 +1,96 @@
+/// The Windows calls. Parameter shapes match the ones Blood's own library declares for the same
+/// functions, because one program can hold only one declaration of each.
+namespace winpad
+
+/// A pointer or a handle that is never 0. A call that takes or gives NULL uses `Option<Addr>`.
+@derive(Copy)
+@repr(transparent) pub struct Addr { priv raw: u64 }
+
+priv fn addr(raw: u64) -> Option<Addr> { if raw == 0 { .None } else { .Some(Addr { raw }) } }
+
+/// A `DWORD` that a call fills in and that may be left out.
+@repr(C)
+@derive(Copy)
+priv struct Count { value: u32 = 0 }
+
+/// kernel32.
+@target(os: "windows")
+pub extern service Kernel {
+    priv fn last_error() -> u32 = "GetLastError";
+    priv fn close(handle: u64) -> i32 = "CloseHandle";
+    priv fn sleep(ms: u32) = "Sleep";
+    priv fn heap() -> u64 = "GetProcessHeap";
+    priv fn alloc(heap: u64, flags: u32, bytes: u64) -> Option<Addr> = "HeapAlloc";
+    priv fn free(heap: u64, flags: u32, block: Option<Addr>) -> i32 = "HeapFree";
+    priv fn copy_in(to: Addr, @ptr from: [u8], bytes: u64) = "RtlMoveMemory";
+    priv fn copy_out(@ptr mut to: [u8], from: Addr, bytes: u64) = "RtlMoveMemory";
+    priv fn create_file(@ptr path: [u16], access: u32, share: u32, security: Option<Addr>, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    priv fn read_file(file: Option<Addr>, buffer: Option<Addr>, bytes: u32, mut done: Option<Count>, overlapped: Option<Addr>) -> i32 = "ReadFile";
+    priv fn control(device: u64, code: u32, input: Option<Addr>, input_len: u32, output: Option<Addr>, output_len: u32, mut done: u32, overlapped: Option<Addr>) -> i32 = "DeviceIoControl";
+    priv fn result(file: u64, overlapped: Option<Addr>, mut done: u32, wait: i32) -> i32 = "GetOverlappedResult";
+    priv fn cancel(file: u64, overlapped: Option<Addr>) -> i32 = "CancelIoEx";
+    priv fn create_event(security: Option<Addr>, manual: i32, set: i32, name: Option<Addr>) -> u64 = "CreateEventW";
+    priv fn create_named_event(security: Option<Addr>, manual: i32, set: i32, name: std.ffi.CStr) -> u64 = "CreateEventA";
+    priv fn open_named_event(access: u32, inherit: i32, name: std.ffi.CStr) -> u64 = "OpenEventA";
+    priv fn set_event(event: u64) -> i32 = "SetEvent";
+    priv fn wait_any(count: u32, @ptr handles: [u64], all: i32, ms: u32) -> u32 = "WaitForMultipleObjects";
+    priv fn set_ctrl_handler(handler: Option<std.ffi.CFn<fn(u32) -> i32>>, add: i32) -> i32 = "SetConsoleCtrlHandler";
+    @c_symbol("bloodmap_on_ctrl") priv fn ctrl_handler() -> std.ffi.CFn<fn(u32) -> i32>;
+}
+
+/// hid.dll.
+@target(os: "windows")
+pub extern service Hid {
+    priv fn attributes(device: u64, mut a: HidAttributes) -> u8 = "HidD_GetAttributes";
+    priv fn preparsed(device: u64, mut data: u64) -> u8 = "HidD_GetPreparsedData";
+    priv fn free_preparsed(data: Addr) -> u8 = "HidD_FreePreparsedData";
+    priv fn product(device: u64, @ptr mut text: [u16], bytes: u32) -> u8 = "HidD_GetProductString";
+    priv fn set_output(device: u64, @ptr report: [u8], bytes: u32) -> u8 = "HidD_SetOutputReport";
+    priv fn caps(data: Addr, @ptr mut caps: [u8]) -> i32 = "HidP_GetCaps";
+    priv fn button_caps(kind: i32, @ptr mut caps: [u8], mut count: u16, data: Addr) -> i32 = "HidP_GetButtonCaps";
+    priv fn value_caps(kind: i32, @ptr mut caps: [u8], mut count: u16, data: Addr) -> i32 = "HidP_GetValueCaps";
+    priv fn set_data(kind: i32, items: HidData, mut count: u32, data: Addr, @ptr mut report: [u8], bytes: u32) -> i32 = "HidP_SetData";
+}
+
+/// The Plug and Play configuration manager.
+@target(os: "windows")
+pub extern service Devices {
+    priv fn list_size(mut units: u32, class: Guid, device: Option<Addr>, flags: u32) -> u32 = "CM_Get_Device_Interface_List_SizeW";
+    priv fn list(class: Guid, device: Option<Addr>, @ptr mut paths: [u16], units: u32, flags: u32) -> u32 = "CM_Get_Device_Interface_ListW";
+    priv fn watch(@ptr filter: [u8], context: u64, callback: std.ffi.CFn<fn(u64, u64, u32, u64, u32) -> u32>, mut watcher: u64) -> u32 = "CM_Register_Notification";
+    priv fn unwatch(watcher: u64) -> u32 = "CM_Unregister_Notification";
+    @c_symbol("bloodmap_on_device") priv fn device_handler() -> std.ffi.CFn<fn(u64, u64, u32, u64, u32) -> u32>;
+}
+
+/// The Windows services this package needs. Provide it around everything here.
+pub bundle Windows = { Kernel, Hid, Devices }
+
+/// `HIDD_ATTRIBUTES`.
+@repr(C)
+@derive(Copy)
+priv struct HidAttributes { size: u32 = 12, vendor: u16 = 0, product: u16 = 0, version: u16 = 0 }
+
+/// `HIDP_DATA`.
+@repr(C)
+@derive(Copy)
+priv struct HidData { index: u16, reserved: u16 = 0, value: u32 }
+
+/// `GUID`.
+@repr(C)
+@derive(Copy)
+priv struct Guid { a: u32, b: u16, c: u16, d: [u8; 8] }
+
+/// `GUID_DEVINTERFACE_HID`: every HID device.
+priv fn hid_class() -> Guid {
+    Guid { a: 0x4D1E_55B2, b: 0xF16F, c: 0x11CF, d: [0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30] }
+}
+
+/// The interface of the ViGEmBus driver.
+priv fn bus_class() -> Guid {
+    Guid { a: 0x96E4_2B22, b: 0xF5E9, c: 0x42F8, d: [0xB0, 0x43, 0xED, 0x0F, 0x93, 0x2F, 0x01, 0x4F] }
+}
+
+priv const INVALID_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+priv const FOREVER: u32 = 0xFFFF_FFFF
+priv const ERROR_IO_PENDING: u32 = 997
+priv const ERROR_ALREADY_EXISTS: u32 = 183

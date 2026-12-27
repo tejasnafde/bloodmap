@@ -1,0 +1,161 @@
+/// `fakepad check` tests a running bloodmap from both ends. `fakepad hold SECONDS` and
+/// `fakepad play SECONDS` keep a pad still or moving while memory and processor time are measured.
+namespace fakepad
+
+/// `XINPUT_STATE`.
+@repr(C)
+@derive(Copy)
+priv struct XinputState { packet: u32 = 0, buttons: u16 = 0, lt: u8 = 0, rt: u8 = 0, lx: i16 = 0, ly: i16 = 0, rx: i16 = 0, ry: i16 = 0 }
+
+/// `XINPUT_VIBRATION`.
+@repr(C)
+@derive(Copy)
+priv struct XinputVibration { left: u16 = 0, right: u16 = 0 }
+
+@target(os: "windows")
+pub extern service Xinput {
+    priv fn get_state(slot: u32, mut state: XinputState) -> u32 = "XInputGetState";
+    priv fn set_state(slot: u32, vibration: XinputVibration) -> u32 = "XInputSetState";
+}
+
+/// A DualShock 4 report with everything at rest. The low half of byte 4 is the hat, and 8 is its middle.
+priv const REST: [u8; 9] = [128, 128, 128, 128, 8, 0, 0, 0, 0]
+
+/// One step: what the fake pad sends and what a game must see.
+@derive(Copy)
+priv struct Step { name: str, report: [u8; 9], want: remap.XboxState }
+
+priv fn steps() -> Vec<Step> {
+    let up = remap.XboxState { buttons: 1 }
+    [
+        Step { name: "rest", report: REST, want: remap.XboxState {} },
+        Step { name: "cross is A", report: [128, 128, 128, 128, 0x28, 0, 0, 0, 0], want: remap.XboxState { buttons: 0x1000 } },
+        Step { name: "square is X", report: [128, 128, 128, 128, 0x18, 0, 0, 0, 0], want: remap.XboxState { buttons: 0x4000 } },
+        Step { name: "L1 and options", report: [128, 128, 128, 128, 8, 0x21, 0, 0, 0], want: remap.XboxState { buttons: 0x0110 } },
+        Step { name: "d-pad up", report: [128, 128, 128, 128, 0, 0, 0, 0, 0], want: up },
+        Step { name: "left stick up and left", report: [0, 0, 128, 128, 8, 0, 0, 0, 0], want: remap.XboxState { left_x: -32767, left_y: 32767 } },
+        Step { name: "right stick right", report: [128, 128, 255, 128, 8, 0, 0, 0, 0], want: remap.XboxState { right_x: 32767 } },
+        Step { name: "right trigger", report: [128, 128, 128, 128, 8, 0, 0, 0, 255], want: remap.XboxState { right_trigger: 255 } },
+        Step { name: "rest again", report: REST, want: remap.XboxState {} },
+    ]
+}
+
+/// The first XInput slot with a pad.
+priv fn first_slot() -> Option<u32> needs { Xinput } {
+    for slot in 0..4u32 {
+        let s = XinputState {}
+        if Xinput.get_state(slot, mut s) == 0 { return .Some(slot) }
+    }
+    .None
+}
+
+priv fn sleep(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+/// Waits up to ten seconds for a slot to fill or to empty.
+priv fn wait_slot(want: bool) -> Option<u32> needs { Xinput, std.sys.Clock } {
+    let slot: Option<u32> = .None
+    for _ in 0..100 {
+        slot = first_slot()
+        if slot.is_some() == want { return slot }
+        sleep(100)
+    }
+    slot
+}
+
+/// `near` because the middle of 0 to 255 is not a whole number, which bends a full stick a little.
+priv fn matches(s: XinputState, w: remap.XboxState) -> bool {
+    s.buttons == w.buttons && s.lt == w.left_trigger && s.rt == w.right_trigger
+        && near(s.lx, w.left_x) && near(s.ly, w.left_y) && near(s.rx, w.right_x) && near(s.ry, w.right_y)
+}
+
+priv fn near(a: i16, b: i16) -> bool {
+    let d = a.to_i32() - b.to_i32()
+    d < 400 && d > -400
+}
+
+/// Prints a result and counts a failure.
+priv fn report(name: str, ok: bool, mut failures: u64) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("${if ok { "ok  " } else { "FAIL" }}  $name\n")
+    if !ok { failures += 1 }
+}
+
+priv fn check(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.Devices, Xinput, std.sys.Clock, std.sys.Stdio } {
+    let failures: u64 = 0
+    report("no virtual Xbox pad before the pad is plugged in", first_slot() is .None, mut failures)
+    let .Some(serial) = bus.plug(.DualShock4) else {
+        report("plug in the fake pad", false, mut failures)
+        return failures
+    }
+    let found = wait_slot(true)
+    report("plugging in the pad brings a virtual Xbox pad", found is .Some(_), mut failures)
+    let .Some(slot) = found else { return failures }
+    sleep(1000)
+    for step in steps() {
+        let sent = bus.submit_ds4(serial, step.report)
+        let s = XinputState {}
+        let ok = false
+        for _ in 0..50 {
+            sleep(10)
+            let _ = Xinput.get_state(slot, mut s)
+            ok = matches(s, step.want)
+            if ok { break }
+        }
+        report(step.name, sent && ok, mut failures)
+    }
+    // bloodmap --verbose prints this request; the workflow looks for it.
+    report("a game can ask for rumble", Xinput.set_state(slot, XinputVibration { left: 0xC800, right: 0x6400 }) == 0, mut failures)
+    sleep(500)
+    let _ = Xinput.set_state(slot, XinputVibration {})
+    for f in winpad.find_pads() {
+        if !f.is_xbox {
+            let second = winpad.open_pad(f, false)
+            let is_open = second is .Some(_)
+            if move second is .Some(o) {
+                let winpad.Opened { pad, .. } = move o
+                pad.close()
+            }
+            report("other programs cannot open the real pad", !is_open, mut failures)
+        }
+    }
+    bus.unplug(serial)
+    report("unplugging the pad removes the virtual one", wait_slot(false) is .None, mut failures)
+    if bus.plug(.DualShock4) is .Some(again) {
+        report("plugging it in again brings it back", wait_slot(true) is .Some(_), mut failures)
+        bus.unplug(again)
+    }
+    failures
+}
+
+/// Keeps a pad plugged in for a while: still, or with a new report 250 times a second.
+priv fn keep(bus: winpad.Bus, seconds: u64, moving: bool) -> u64 needs { winpad.Kernel, std.sys.Clock } {
+    let .Some(serial) = bus.plug(.DualShock4) else { return 1 }
+    let end = std.sys.Clock.now() + seconds * 1000000000
+    let n: u64 = 0
+    while std.sys.Clock.now() < end {
+        if moving {
+            let report = REST
+            report[0] = (n % 256).to_u8()
+            let _ = bus.submit_ds4(serial, report)
+            n += 1
+            sleep(4)
+        } else { sleep(200) }
+    }
+    bus.unplug(serial)
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 0 { return 2 }
+    let seconds = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 10 } else { 10 }
+    provide { winpad.Windows, Xinput } {
+        let opened = winpad.Bus.open()
+        let .Ok(bus) = move opened else {
+            std.sys.Stdio.eprintln("the ViGEmBus driver was not found")
+            return 1
+        }
+        let failures = if args[0] == "check" { check(bus) } else { keep(bus, seconds, args[0] == "play") }
+        bus.close()
+        if failures == 0 { 0 } else { 1 }
+    }
+}

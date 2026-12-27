@@ -1,0 +1,44 @@
+/// What `show` prints.
+namespace bloodmap
+
+/// `v` with a sign and two decimals.
+pub fn signed(v: f32) -> str {
+    let hundredths = (v * 100.0 + (if v < 0.0 { -0.5 } else { 0.5 })).to_i64()
+    let size = (if hundredths < 0 { -hundredths } else { hundredths }).to_u64()
+    let sign = if hundredths < 0 { "-" } else { "+" }
+    let zero = if size % 100 < 10 { "0" } else { "" }
+    "$sign${size / 100}.$zero${size % 100}"
+}
+
+/// The physical controls: "x +0.00  y -1.00  hat up  buttons 3 7".
+pub fn physical_line(l: remap.Layout, now: remap.Input) -> str {
+    let parts: Vec<str> = [] 
+    for i in 0..l.axes.len() { parts.push("${l.axis_label(i)} ${signed(now.axes[i])}") }
+    let hat: Vec<str> = [remap.hat_name(d) for d in [1u8, 2, 4, 8] if now.hat & d != 0]
+    if hat.len() > 0 { parts.push("hat ${std.text.join(hat, " ")}") }
+    let held: Vec<str> = []
+    for n in 1..=64u64 { if now.buttons >> (n - 1) & 1 == 1 { held.push("$n") } }
+    if held.len() > 0 { parts.push("buttons ${std.text.join(held, " ")}") }
+    std.text.join(parts, "  ")
+}
+
+/// The Xbox controls, with the names profiles use.
+pub fn xbox_line(s: remap.XboxState) -> str {
+    let parts: Vec<str> = [
+        "left ${signed(s.left_x.to_f32() / 32767.0)} ${signed(s.left_y.to_f32() / 32767.0)}",
+        "right ${signed(s.right_x.to_f32() / 32767.0)} ${signed(s.right_y.to_f32() / 32767.0)}",
+        "lt ${s.left_trigger}", "rt ${s.right_trigger}",
+    ]
+    for t in remap.TARGETS { if t.bit() != 0 && s.buttons & t.bit() != 0 { parts.push(t.key()) } }
+    std.text.join(parts, "  ")
+}
+
+/// Bytes as "00 7F FF".
+pub fn hex_line(bytes: [u8]) -> str {
+    let s = ""
+    for i in 0..bytes.len() {
+        if i > 0 { s.push(" ") }
+        std.text.push_hex_u64_upper(mut s, bytes[i].to_u64(), 2)
+    }
+    s
+}

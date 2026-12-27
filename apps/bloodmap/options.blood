@@ -1,0 +1,78 @@
+/// The command line.
+namespace bloodmap
+
+/// What to do.
+@derive(Copy, Eq, Show)
+pub enum Command { Help, List, Learn, Run, Show, Stop, Profile }
+
+/// Everything the command line can say.
+pub struct Options {
+    pub command: Command
+    /// Which kind of pad, as vendor and product. `.None` takes the first one.
+    pub device: Option<(u16, u16)>
+    /// Where profiles are. "" is the usual folder.
+    pub folder: str
+    /// Keep other programs from opening the pad while `run` uses it.
+    pub exclusive: bool
+    /// Print rumble requests.
+    pub verbose: bool
+    /// Stop after this many seconds. 0 runs on.
+    pub seconds: u64
+}
+
+/// The text for `bloodmap help`.
+pub const HELP: str = """
+bloodmap: use any USB game controller as an Xbox 360 controller
+
+  bloodmap list                 show the controllers that are plugged in
+  bloodmap learn                press each control when asked, and save a profile
+  bloodmap run                  present the virtual Xbox controller until stopped
+  bloodmap show                 print what the controller sends and what games would get
+  bloodmap profile 0079:0006    print the profile in use for a controller
+  bloodmap stop                 stop a bloodmap that runs in the background
+
+  --device 0079:0006   pick a controller by its id (learn, show)
+  --profiles FOLDER    where profiles are, instead of %APPDATA%\\bloodmap
+  --shared             run: do not try to keep games away from the real controller
+  --verbose            run: print rumble requests
+  --seconds N          run, show: stop after N seconds
+
+"""
+
+/// Reads the arguments. Anything unknown asks for help.
+pub fn read_options(args: Vec<str>) -> Options {
+    let o = Options { command: .Help, device: .None, folder: "", exclusive: true, verbose: false, seconds: 0 }
+    if args.len() == 0 { return o }
+    let command: Command = if args[0] == "list" { .List }
+        else if args[0] == "learn" { .Learn }
+        else if args[0] == "run" { .Run }
+        else if args[0] == "show" { .Show }
+        else if args[0] == "stop" { .Stop }
+        else if args[0] == "profile" { .Profile }
+        else { .Help }
+    let i: u64 = 1
+    while i < args.len() {
+        let has_value = i + 1 < args.len()
+        if args[i] == "--shared" { o.exclusive = false }
+        else if args[i] == "--verbose" { o.verbose = true }
+        else if args[i] == "--profiles" && has_value {
+            i += 1
+            o.folder = args[i].clone()
+        } else if args[i] == "--seconds" && has_value {
+            i += 1
+            o.seconds = std.num.parse_u64(args[i]) ?? 0
+            if o.seconds == 0 { return o }
+        } else if args[i] == "--device" && has_value {
+            i += 1
+            o.device = remap.parse_id(args[i])
+            if o.device is .None { return o }
+        } else if command == .Profile && o.device is .None {
+            o.device = remap.parse_id(args[i])
+            if o.device is .None { return o }
+        } else { return o }
+        i += 1
+    }
+    if command == .Profile && o.device is .None { return o }
+    o.command = command
+    o
+}

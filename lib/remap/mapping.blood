@@ -1,0 +1,148 @@
+/// Turns a pad's reports into the state of an Xbox 360 pad.
+namespace remap
+
+/// What an Xbox 360 pad reports. Sticks grow to the right and upward.
+@derive(Copy, Eq, Show)
+pub struct XboxState {
+    pub buttons: u16 = 0
+    pub left_trigger: u8 = 0
+    pub right_trigger: u8 = 0
+    pub left_x: i16 = 0
+    pub left_y: i16 = 0
+    pub right_x: i16 = 0
+    pub right_y: i16 = 0
+}
+
+/// The button's bit in `XboxState.buttons`, or 0 for a trigger or a stick.
+pub fn Target.bit(t: Target) -> u16 {
+    match t {
+        .Up => 0x0001, .Down => 0x0002, .Left => 0x0004, .Right => 0x0008,
+        .Start => 0x0010, .Back => 0x0020, .Ls => 0x0040, .Rs => 0x0080,
+        .Lb => 0x0100, .Rb => 0x0200, .Guide => 0x0400,
+        .A => 0x1000, .B => 0x2000, .X => 0x4000, .Y => 0x8000,
+        .LeftTrigger | .RightTrigger | .LeftX | .LeftY | .RightX | .RightY => 0,
+    }
+}
+
+/// A binding whose axis is already looked up.
+@derive(Copy)
+priv struct Wire { target: Target, source: Source, axis: u64 }
+
+/// One pad's mapping, with its latest state.
+pub struct Mapper {
+    pub layout: Layout
+    /// The latest physical state.
+    pub input: Input
+    /// The latest Xbox state.
+    pub state: XboxState
+    priv wires: Vec<Wire>
+    priv left_deadzone: f32
+    priv right_deadzone: f32
+    priv trigger_deadzone: f32
+}
+
+/// Prepares a mapping. Controls the pad does not have stay at rest.
+pub fn Mapper.new(move layout: Layout, p: Profile) -> Mapper {
+    let wires: Vec<Wire> = []
+    for b in p.bindings {
+        let axis: u64 = 0
+        if b.source is .Axis { usage, nth, .. } {
+            let .Some(found) = find_axis(layout, usage, nth) else { continue }
+            axis = found
+        }
+        wires.push(Wire { target: b.target, source: b.source, axis })
+    }
+    Mapper {
+        layout, input: Input.rest(), state: XboxState {}, wires
+        left_deadzone: p.left_deadzone, right_deadzone: p.right_deadzone, trigger_deadzone: p.trigger_deadzone
+    }
+}
+
+/// The place of an axis in `Layout.axes`. With `nth` 0 it is the last one with that usage.
+priv fn find_axis(l: Layout, usage: u32, nth: u32) -> Option<u64> {
+    let found: Option<u64> = .None
+    let seen: u32 = 0
+    for i in 0..l.axes.len() {
+        if l.axes[i].usage == usage {
+            seen += 1
+            if nth == 0 || seen == nth { found = .Some(i) }
+        }
+    }
+    found
+}
+
+/// Reads one input report. Returns whether the Xbox state changed, so an idle pad costs nothing more.
+pub fn Mapper.feed(mut m: Mapper, report: [u8]) -> bool {
+    m.layout.read(report, mut m.input)
+    let next = m.convert()
+    let changed = next != m.state
+    m.state = next
+    changed
+}
+
+priv fn Mapper.convert(m: Mapper) -> XboxState {
+    let s = XboxState {}
+    let left: (f32, f32) = (0.0, 0.0)
+    let right: (f32, f32) = (0.0, 0.0)
+    for w in m.wires {
+        match w.target {
+            .LeftX => { left.0 = stick_level(w, m.input) }
+            .LeftY => { left.1 = stick_level(w, m.input) }
+            .RightX => { right.0 = stick_level(w, m.input) }
+            .RightY => { right.1 = stick_level(w, m.input) }
+            .LeftTrigger => { s.left_trigger = to_u8(past(pull(w, m.input), m.trigger_deadzone)) }
+            .RightTrigger => { s.right_trigger = to_u8(past(pull(w, m.input), m.trigger_deadzone)) }
+            _ => { if pull(w, m.input) > 0.5 { s.buttons = s.buttons | w.target.bit() } }
+        }
+    }
+    let l = shape_stick(left.0, left.1, m.left_deadzone)
+    let r = shape_stick(right.0, right.1, m.right_deadzone)
+    XboxState { left_x: to_i16(l.0), left_y: to_i16(l.1), right_x: to_i16(r.0), right_y: to_i16(r.1), ..s }
+}
+
+/// The source as a stick position, -1 to 1.
+priv fn stick_level(w: Wire, input: Input) -> f32 {
+    if w.source is .Axis { part: .Whole, invert, .. } {
+        let v = input.axes[w.axis]
+        return if invert { -v } else { v }
+    }
+    pull(w, input)
+}
+
+/// The source as an amount, 0 to 1.
+priv fn pull(w: Wire, input: Input) -> f32 {
+    match w.source {
+        .Button { number } => if input.buttons >> (number - 1).to_u64() & 1 == 1 { 1.0 } else { 0.0 },
+        .Hat { direction } => if input.hat & direction != 0 { 1.0 } else { 0.0 },
+        .Axis { part, invert, .. } => {
+            let v = input.axes[w.axis]
+            match part {
+                .Whole => ((if invert { -v } else { v }) + 1.0) / 2.0,
+                .Above => std.num.max(v, 0.0),
+                .Below => std.num.max(-v, 0.0),
+            }
+        }
+    }
+}
+
+/// Zero up to `deadzone`, then rising evenly to 1.
+pub fn past(level: f32, deadzone: f32) -> f32 {
+    if level <= deadzone { 0.0 } else { std.num.min((level - deadzone) / (1.0 - deadzone), 1.0) }
+}
+
+/// A round deadzone: the direction stays and only the distance from the middle is stretched, so
+/// there is no step at the edge and no pull toward the axes.
+pub fn shape_stick(x: f32, y: f32, deadzone: f32) -> (f32, f32) {
+    let length = (x * x + y * y).sqrt()
+    if length <= deadzone || length == 0.0 { return (0.0, 0.0) }
+    // A square stick can pass 1 in the corners. Keep that, up to the edge of each axis.
+    let k = (length - deadzone) / (1.0 - deadzone) / length
+    (std.num.clamp(x * k, -1.0, 1.0), std.num.clamp(y * k, -1.0, 1.0))
+}
+
+priv fn to_u8(level: f32) -> u8 { (level * 255.0 + 0.5).to_u8() }
+
+priv fn to_i16(level: f32) -> i16 {
+    let v = level * 32767.0
+    (if v < 0.0 { v - 0.5 } else { v + 0.5 }).to_i32().to_i16()
+}

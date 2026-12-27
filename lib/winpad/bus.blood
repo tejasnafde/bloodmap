@@ -1,0 +1,115 @@
+/// Virtual pads through the ViGEmBus driver. bloodmap talks to the driver itself, with the requests
+/// from its public header, so there is no ViGEmClient library to build or ship.
+namespace winpad
+
+/// A connection to the driver. The driver removes its virtual pads when it closes, also when the
+/// program is killed.
+pub struct Bus { priv device: u64, priv request: Request }
+
+/// Why there is no connection.
+@derive(Copy, Eq, Show)
+pub enum BusProblem { NotInstalled, Refused, WrongVersion }
+
+/// Connects to the driver.
+pub fn Bus.open() -> Result<Bus, BusProblem> needs { Kernel, Devices } {
+    let problem: BusProblem = .NotInstalled
+    for path in interfaces(bus_class()) {
+        let device = Kernel.create_file(path.view_of(), 0xC000_0000, 3, .None, 3, 0x4000_0000, 0)
+        if device == INVALID_HANDLE {
+            problem = .Refused
+            continue
+        }
+        let .Some(request) = request_new(64) else {
+            let _ = Kernel.close(device)
+            continue
+        }
+        let bus = Bus { device, request }
+        if bus.call(remap.code_version(), remap.version_request()) { return .Ok(move bus) }
+        problem = .WrongVersion
+        bus.close()
+    }
+    .Err(problem)
+}
+
+/// Sends a request and waits for it to finish.
+priv fn Bus.call(b: Bus, code: u32, input: [u8]) -> bool needs { Kernel } {
+    request_control(b.request, b.device, code, input, false) && request_result(b.request, b.device, true) is .Some(_)
+}
+
+/// Creates a virtual pad and returns its number on the bus once it works.
+pub fn Bus.plug(b: Bus, model: remap.Model) -> Option<u32> needs { Kernel } {
+    // The driver refuses a number that is in use, by this program or another one.
+    for serial in 1..=64u32 {
+        if b.call(remap.code_plug(), remap.plug_request(serial, model)) {
+            // Older drivers do not know this request, and their pads work without it.
+            let _ = b.call(remap.code_wait_ready(), remap.serial_request(serial))
+            return .Some(serial)
+        }
+    }
+    .None
+}
+
+/// Removes a virtual pad.
+pub fn Bus.unplug(b: Bus, serial: u32) needs { Kernel } {
+    let _ = b.call(remap.code_unplug(), remap.serial_request(serial))
+}
+
+/// Sends the state of a virtual Xbox pad.
+pub fn Bus.submit(b: Bus, serial: u32, s: remap.XboxState) -> bool needs { Kernel } {
+    b.call(remap.code_xbox_report(), remap.xbox_request(serial, s))
+}
+
+/// Sends the state of a virtual DualShock 4 pad. Only the test tool uses it.
+pub fn Bus.submit_ds4(b: Bus, serial: u32, report: [u8; 9]) -> bool needs { Kernel } {
+    b.call(remap.code_ds4_report(), remap.ds4_request(serial, report))
+}
+
+/// The XInput slot of a virtual Xbox pad, 0 to 3. `.None` until Windows has given it one.
+pub fn Bus.slot(b: Bus, serial: u32) -> Option<u32> needs { Kernel } {
+    if !request_control(b.request, b.device, remap.code_user_index(), remap.answer_request(serial), true) { return .None }
+    if request_result(b.request, b.device, true) is .None { return .None }
+    let answer = Vec.filled<u8>(12, 0)
+    Kernel.copy_out(mut answer, b.request.buffer(), 12)
+    let slot = remap.bits_at(answer, 64, 32)
+    if slot < 4 { .Some(slot) } else { .None }
+}
+
+/// Closes the connection, and with it every virtual pad.
+pub fn Bus.close(move b: Bus) needs { Kernel } {
+    request_free(b.request, b.device, false)
+    let _ = Kernel.close(b.device)
+}
+
+/// A request that stays with the driver until a game changes the motors of one virtual pad.
+pub struct RumbleWatch { priv request: Request, priv device: u64, priv serial: u32, priv is_pending: bool }
+
+/// Starts watching. `.None` when the driver refuses.
+pub fn Bus.watch_rumble(b: Bus, serial: u32) -> Option<RumbleWatch> needs { Kernel } {
+    let .Some(request) = request_new(12) else { return .None }
+    let w = RumbleWatch { request, device: b.device, serial, is_pending: false }
+    if w.start() { return .Some(move w) }
+    w.close()
+    .None
+}
+
+priv fn RumbleWatch.start(mut w: RumbleWatch) -> bool needs { Kernel } {
+    w.is_pending = request_control(w.request, w.device, remap.code_notification(), remap.answer_request(w.serial), true)
+    w.is_pending
+}
+
+/// The event that is set when the motors changed.
+pub fn RumbleWatch.event(w: RumbleWatch) -> u64 { w.request.event }
+
+/// The new motor speeds. Watches on. `.None` when the virtual pad is gone.
+pub fn RumbleWatch.take(mut w: RumbleWatch) -> Option<remap.Rumble> needs { Kernel } {
+    w.is_pending = false
+    if request_result(w.request, w.device, false) is .None { return .None }
+    let answer = Vec.filled<u8>(12, 0)
+    Kernel.copy_out(mut answer, w.request.buffer(), 12)
+    if w.start() { .Some(remap.read_rumble(answer)) } else { .None }
+}
+
+/// Stops watching.
+pub fn RumbleWatch.close(move w: RumbleWatch) needs { Kernel } {
+    request_free(w.request, w.device, w.is_pending)
+}

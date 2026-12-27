@@ -1,0 +1,11 @@
+/// The program: list, learn, run, show, profile and stop.
+Package {
+    name: "bloodmap"
+    version: "0.1.0"
+    entry: "bloodmap.main"
+    caps: [.Stdio, .Clock, .Env, .Fs]
+    deps: [
+        Dep { name: "remap" }
+        Dep { name: "winpad", allow_ffi: true }
+    ]
+}

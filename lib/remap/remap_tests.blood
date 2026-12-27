@@ -1,0 +1,224 @@
+namespace remap
+
+/// A pad that exists only here: 5 axes, a hat and 12 buttons in the DragonRise layout. Tests press its
+/// controls and pass the reports on, the way the real program does with a real pad.
+priv struct FakePad { report: [u8; 9] }
+
+priv fn FakePad.new() -> FakePad { FakePad { report: [0, 128, 128, 128, 128, 128, 0x0F, 0, 0] } }
+
+priv fn FakePad.hold(mut p: FakePad, button: u64, on: bool) {
+    let bit = 52 + button - 1
+    let mask = 1u8 << (bit % 8).to_u8()
+    let at = bit / 8
+    if on { p.report[at] = p.report[at] | mask } else { p.report[at] = p.report[at] & ~mask }
+}
+
+priv fn FakePad.hat(mut p: FakePad, v: u8) { p.report[6] = (p.report[6] & 0xF0) | v }
+
+priv fn fake_layout() -> Layout {
+    let l = Layout.new()
+    for (i, usage) in [(0u32, 0x30u32), (1, 0x31), (2, 0x32), (3, 0x32), (4, 0x35)] {
+        l.add(Field { bit: 8 + i * 8, size: 8, min: 0, max: 255, usage: 0x0001_0000 | usage })
+    }
+    l.add(Field { bit: 48, size: 4, min: 0, max: 7, usage: USAGE_HAT })
+    for n in 0..12u32 { l.add(Field { bit: 52 + n, usage: 0x0009_0001 + n }) }
+    l.input_len = 9
+    l.output_len = 8
+    l
+}
+
+priv fn dragonrise() -> Profile fails { BadProfile } { parse_profile(DRAGONRISE)? }
+
+test "the built in DragonRise profile drives an Xbox pad" {
+    let m = Mapper.new(fake_layout(), dragonrise()?)
+    let p = FakePad.new()
+    // Resting changes nothing, although the middle of 0 to 255 is not a whole number.
+    assert !m.feed(p.report)
+    assert m.state == XboxState {}
+
+    p.hold(3, true)
+    assert m.feed(p.report) && m.state == XboxState { buttons: 0x1000 }
+    // The same report again is not a change.
+    assert !m.feed(p.report)
+    p.hold(3, false)
+    p.hold(7, true)
+    p.hat(1)
+    assert m.feed(p.report)
+    assert m.state == XboxState { buttons: 0x0001 | 0x0008, left_trigger: 255 }
+
+    p = FakePad.new()
+    // Up on the pad is 0, and up on an Xbox pad is positive.
+    p.report[2] = 0
+    p.report[4] = 255
+    assert m.feed(p.report)
+    assert m.state.left_y == 32767 && m.state.left_x == 0 && m.state.right_x == 32767 && m.state.right_y == 0
+    // The first of the two z axes is not used.
+    p = FakePad.new()
+    p.report[3] = 255
+    let _ = m.feed(p.report)
+    assert m.state == XboxState {}
+}
+
+test "every button of the built in profile reaches its own Xbox control" {
+    let m = Mapper.new(fake_layout(), dragonrise()?)
+    let want: [u16; 12] = [0x8000, 0x2000, 0x1000, 0x4000, 0x0100, 0x0200, 0, 0, 0x0020, 0x0010, 0x0040, 0x0080]
+    for n in 1..=12u64 {
+        let p = FakePad.new()
+        p.hold(n, true)
+        let _ = m.feed(p.report)
+        assert m.state.buttons == want[n - 1]
+        assert (m.state.left_trigger == 255) == (n == 7) && (m.state.right_trigger == 255) == (n == 8)
+    }
+}
+
+test "axes as triggers, halves as buttons, and buttons as sticks" {
+    let p = parse_profile("device = 1234:abcd\nlt = axis z.1\nrt = axis rz-\ndpad_left = axis x-\ndpad_right = axis x+\nleft_x = button 1\nleft_deadzone = 0\ntrigger_deadzone = 0")?
+    let m = Mapper.new(fake_layout(), p)
+    let _ = m.feed([0, 0, 128, 0, 128, 128, 0x0F, 0, 0])
+    assert m.state.buttons == 0x0004 && m.state.left_trigger == 0
+    let _ = m.feed([0, 255, 128, 255, 128, 0, 0x1F, 0, 0])
+    assert m.state.buttons == 0x0008 && m.state.left_trigger == 255 && m.state.right_trigger == 255
+    assert m.state.left_x == 32767
+}
+
+test "a profile for controls the pad does not have leaves them at rest" {
+    let p = parse_profile("device = 1234:abcd\nlt = axis slider\na = button 40\nleft_x = axis z.3")?
+    let m = Mapper.new(fake_layout(), p)
+    assert !m.feed([0, 255, 255, 255, 255, 255, 0xF0, 0xFF, 0xFF])
+}
+
+test "the deadzone is round, starts at zero and reaches the edge" {
+    assert shape_stick(0.05, 0.05, 0.1) == (0.0, 0.0)
+    assert shape_stick(0.0, 0.0, 0.0) == (0.0, 0.0)
+    let edge = shape_stick(0.1001, 0.0, 0.1)
+    assert edge.0 > 0.0 && edge.0 < 0.001
+    assert shape_stick(1.0, 0.0, 0.1) == (1.0, 0.0) && shape_stick(0.0, -1.0, 0.1) == (0.0, -1.0)
+    let slope = shape_stick(0.3, 0.6, 0.2)
+    assert (slope.1 / slope.0 - 2.0).abs() < 0.001
+    assert past(0.1, 0.1) == 0.0 && past(1.0, 0.1) == 1.0
+}
+
+test "profiles survive being written and read" {
+    let p = dragonrise()?
+    p.bind(.Guide, .Axis { usage: 0x0001_0032, nth: 2, part: .Below, invert: false })
+    p.left_deadzone = 0.25
+    let again = parse_profile(p.text())?
+    assert again.text() == p.text()
+    assert again.vendor == 0x0079 && again.product == 6 && !again.verified && again.motors == .DragonRise
+    for t in TARGETS { assert again.source(t) == p.source(t) }
+    assert again.left_deadzone == 0.25
+}
+
+test "mistakes in a profile name their line" {
+    let cases: [(str, u64); 11] = [
+        ("a = button 1", 1), ("device = 79:6", 1), ("device = 0079:0006\nfire = button 1", 2),
+        ("device = 0079:0006\n\n# note\na = button 0", 4), ("device = 0079:0006\na = axis q", 2),
+        ("device = 0079:0006\na = button 1\na = button 2", 3), ("device = 0079:0006\nleft_deadzone = 1", 2),
+        ("device = 0079:0006\njust words", 2), ("device = 0079:0006\nrumble = loud", 2),
+        ("device = 0079:0006\na = axis x+ invert", 2), ("device = 0079:0006\na = hat sideways", 2),
+    ]
+    for c in cases {
+        let line = try { let _ = parse_profile(c.0)?; 0 } catch { BadProfile { line, .. } => line }
+        assert line == c.1
+    }
+}
+
+test "only the known pad has a built in profile" {
+    assert built_in(0x0079, 0x0006) is .Some(_)
+    assert built_in(0x0079, 0x0007) is .None
+    assert parse_id("0079:0006") == .Some((0x0079, 0x0006)) && id_text(0x0079, 0xABCD) == "0079:ABCD"
+    assert parse_id("0079-0006") is .None && parse_id("") is .None
+}
+
+/// Presses, reports, lets go and reports again.
+priv fn answer(mut l: Learner, layout: Layout, held: [u8; 9]) -> Outcome {
+    let now = Input.rest()
+    layout.read(held, mut now)
+    assert l.observe(now) == .Waiting
+    layout.read(FakePad.new().report, mut now)
+    l.observe(now)
+}
+
+test "learning a whole pad gives a profile that works" {
+    let layout = fake_layout()
+    let rest = Input.rest()
+    layout.read(FakePad.new().report, mut rest)
+    let l = Learner.new(Profile.new(0x0079, 0x0006, "Test pad"), fake_layout(), rest)
+    // Buttons in the order of the questions: A, B, X, Y, the shoulders, the triggers, and the middle ones.
+    for n in [3u64, 2, 4, 1, 5, 6, 7, 8, 9, 10, 11, 12] {
+        let p = FakePad.new()
+        p.hold(n, true)
+        assert answer(mut l, layout, p.report) is .Learned { .. }
+    }
+    for v in [0u8, 4, 6, 2] {
+        let p = FakePad.new()
+        p.hat(v)
+        assert answer(mut l, layout, p.report) is .Learned { .. }
+    }
+    for (at, v) in [(1u64, 255u8), (2, 0), (4, 255), (5, 0)] {
+        let p = FakePad.new()
+        p.report[at] = v
+        assert answer(mut l, layout, p.report) is .Learned { .. }
+    }
+    // No Home button.
+    assert l.question() is .Some(_)
+    l.skip()
+    assert l.question() is .None
+    let known = dragonrise()?
+    for t in TARGETS {
+        // The only difference: learning names the second z axis instead of "the last one".
+        if t != .RightX { assert l.profile.source(t) == known.source(t) }
+    }
+    assert l.profile.source(.RightX) == .Some(.Axis { usage: 0x0001_0032, nth: 2, part: .Whole, invert: false })
+}
+
+test "a control cannot answer two questions" {
+    let layout = fake_layout()
+    let rest = Input.rest()
+    layout.read(FakePad.new().report, mut rest)
+    let l = Learner.new(Profile.new(1, 2, ""), fake_layout(), rest)
+    let p = FakePad.new()
+    p.hold(3, true)
+    assert answer(mut l, layout, p.report) is .Learned { target: .A, .. }
+    assert answer(mut l, layout, p.report) == .Taken { target: .A }
+    p.hold(3, false)
+    p.hold(1, true)
+    assert answer(mut l, layout, p.report) is .Learned { target: .B, .. }
+}
+
+test "an analog trigger that rests at one end uses its whole axis, even when it also sends a button" {
+    let rest = Input.rest()
+    rest.axes[2] = -1.0
+    let l = Learner.new(Profile.new(1, 2, ""), fake_layout(), rest)
+    for _ in 0..6 { l.skip() }
+    let now = rest
+    now.buttons = 1u64 << 6
+    assert l.observe(now) == .Waiting
+    now.axes[2] = 1.0
+    assert l.observe(now) == .Waiting
+    let got = l.observe(rest)
+    assert got == .Learned { target: .LeftTrigger, source: .Axis { usage: 0x0001_0032, nth: 1, part: .Whole, invert: false } }
+}
+
+test "rumble reports for the DragonRise motors" {
+    assert rumble_reports(.None, 255, 255, 8).len() == 0 && rumble_reports(.DragonRise, 1, 1, 0).len() == 0
+    let on = rumble_reports(.DragonRise, 200, 10, 8)
+    assert on.len() == 2
+    assert on[0] == [0, 0x51, 0, 11, 0, 200, 0, 0] && on[1] == [0, 0xFA, 0xFE, 0, 0, 0, 0, 0]
+    let off = rumble_reports(.DragonRise, 0, 0, 8)
+    assert off.len() == 1 && off[0] == [0, 0xF3, 0, 0, 0, 0, 0, 0]
+}
+
+test "the bus requests match the driver's header" {
+    assert code_plug() == 0x2AA004 && code_unplug() == 0x2AA008 && code_version() == 0x2AA00C
+    assert code_wait_ready() == 0x2AA010 && code_notification() == 0x2AE804 && code_xbox_report() == 0x2AA808
+    assert code_ds4_report() == 0x2AA80C && code_user_index() == 0x2AE81C
+    assert version_request() == [8, 0, 0, 0, 1, 0, 0, 0]
+    assert plug_request(2, .Xbox360) == [16, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0x5E, 0x04, 0x8E, 0x02]
+    assert serial_request(3) == [8, 0, 0, 0, 3, 0, 0, 0]
+    let s = XboxState { buttons: 0x1001, left_trigger: 9, right_trigger: 8, left_x: -1, left_y: 256, right_x: -32768, right_y: 32767 }
+    assert xbox_request(1, s) == [20, 0, 0, 0, 1, 0, 0, 0, 0x01, 0x10, 9, 8, 0xFF, 0xFF, 0x00, 0x01, 0x00, 0x80, 0xFF, 0x7F]
+    assert ds4_request(1, [1, 2, 3, 4, 5, 6, 7, 8, 9]).len() == 20
+    assert read_rumble([12, 0, 0, 0, 1, 0, 0, 0, 200, 100, 1, 0]) == Rumble { strong: 200, weak: 100 }
+    assert read_rumble([]) == Rumble {}
+}

@@ -1,0 +1,42 @@
+namespace winpad
+
+test "structures have the sizes in the Windows headers" {
+    assert std.mem.size_of<HidAttributes>() == 12 && std.mem.size_of<HidData>() == 8
+    assert std.mem.size_of<Guid>() == 16 && std.mem.size_of<Addr>() == 8
+    let filter = hid_filter()
+    assert filter.len() == 416 && filter[0] == 0xA0 && filter[1] == 1 && filter[16] == 0xB2 && filter[31] == 0x30
+}
+
+test "device paths become text" {
+    assert wide_text([72, 105, 0, 33]) == "Hi" && wide_text([0x20AC, 65]) == "?A" && wide_text([]) == ""
+}
+
+@target(os: "windows")
+test "looking for pads and for the driver works on a machine without them" {
+    provide { Windows } {
+        for f in find_pads() { assert f.path.starts_with("\\\\") }
+        match Bus.open() {
+            .Ok(bus) => bus.close(),
+            .Err(problem) => { assert problem == .NotInstalled }
+        }
+    }
+}
+
+@target(os: "windows")
+test "waiting ends on a timeout, on a device and on a stop" {
+    provide { Windows } {
+        let .Some(w) = Waiter.open(true) else { assert false; return }
+        assert w.sees_devices()
+        // A second one is refused while the first runs.
+        assert Waiter.open(true) is .None
+        assert w.wait([], .Some(10)) == .Timeout
+        // The callback Windows would call.
+        let _ = on_device(0, w.arrival, 0, 0, 0)
+        assert w.wait([], .Some(1000)) == .Devices
+        assert w.wait([], .Some(10)) == .Timeout
+        assert ask_to_stop()
+        assert w.wait([], .None) == .Stop
+        w.close()
+        assert !ask_to_stop()
+    }
+}

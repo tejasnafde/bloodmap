@@ -1,0 +1,42 @@
+namespace bloodmap
+
+test "the command line" {
+    assert read_options([]).command == .Help && read_options(["fly"]).command == .Help
+    let o = read_options(["run", "--shared", "--verbose", "--seconds", "5", "--profiles", "here"])
+    assert o.command == .Run && !o.exclusive && o.verbose && o.seconds == 5 && o.folder == "here"
+    assert read_options(["run", "--seconds", "x"]).command == .Help
+    assert read_options(["learn", "--device", "0079:0006"]).device == .Some((0x79, 6))
+    assert read_options(["show", "--device", "nope"]).command == .Help
+    assert read_options(["profile"]).command == .Help && read_options(["profile", "0079:0006"]).command == .Profile
+}
+
+test "lines for show" {
+    assert signed(0.0) == "+0.00" && signed(-1.0) == "-1.00" && signed(0.056) == "+0.06"
+    assert hex_line([0, 127, 255]) == "00 7F FF" && hex_line([]) == ""
+    let s = remap.XboxState { buttons: 0x1001, left_trigger: 255, left_x: 32767 }
+    assert xbox_line(s) == "left +1.00 +0.00  right +0.00 +0.00  lt 255  rt 0  a  dpad_up"
+    let l = remap.Layout.new()
+    l.add(remap.Field { bit: 8, size: 8, max: 255, usage: 0x0001_0030 })
+    let now = remap.Input.rest()
+    now.hat = 3
+    now.buttons = 5
+    assert physical_line(l, now) == "x +0.00  hat up right  buttons 1 3"
+}
+
+test "a file wins over the built in profile, and a broken file is an error" {
+    provide { std.sys.MemFs } {
+        assert load_profile("p", 0x0079, 0x0006) is .Ok(.Some(_))
+        assert load_profile("p", 0x0079, 0x0007) is .Ok(.None)
+        std.sys.Fs.make_dir_all("p")?
+        let path = profile_path("p", 0x0079, 0x0006)
+        std.sys.write_text(path, "device = 0079:0006\nverified = yes\na = button 9\n")?
+        match load_profile("p", 0x0079, 0x0006) {
+            .Ok(.Some(l)) => { assert l.profile.verified && l.from == path }
+            _ => { assert false }
+        }
+        std.sys.write_text(path, "device = 0079:0006\na = nothing\n")?
+        assert load_profile("p", 0x0079, 0x0006) is .Err(_)
+        std.sys.write_text(path, "device = 0079:0007\n")?
+        assert load_profile("p", 0x0079, 0x0006) is .Err(_)
+    }
+}

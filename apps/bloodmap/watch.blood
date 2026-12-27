@@ -1,0 +1,152 @@
+/// `list`, `show` and `learn`: the commands for one pad and a person.
+namespace bloodmap
+
+/// `bloodmap list`.
+pub fn list_pads(folder: str) needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio } {
+    let pads = winpad.find_pads()
+    if pads.len() == 0 { say("No game controller is plugged in") }
+    for f in pads {
+        let state = if f.is_xbox { "Xbox controller, games see it already" } else {
+            match load_profile(folder, f.vendor, f.product) {
+                .Ok(.Some(l)) => if l.profile.verified { "profile: ${l.from}" } else { "profile: ${l.from}, not verified" },
+                .Ok(.None) => "no profile, run: bloodmap learn --device ${remap.id_text(f.vendor, f.product)}",
+                .Err(why) => why.clone(),
+            }
+        }
+        say("${remap.id_text(f.vendor, f.product)}  ${f.name}  ($state)")
+    }
+}
+
+/// Opens the pad the options name, or the first one. Says why when there is none.
+priv fn pick(o: Options) -> Option<(winpad.Found, winpad.Opened)> needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Stdio } {
+    for f in move winpad.find_pads() {
+        if f.is_xbox { continue }
+        if o.device is .Some(id) && (id.0 != f.vendor || id.1 != f.product) { continue }
+        let opened = winpad.open_pad(f, false)
+        if move opened is .Some(p) { return .Some((move f, move p)) }
+        std.sys.Stdio.eprintln("${f.name} cannot be opened. If bloodmap runs, stop it first with: bloodmap stop")
+        return .None
+    }
+    std.sys.Stdio.eprintln("No such controller is plugged in. Xbox controllers do not need bloodmap")
+    .None
+}
+
+/// `bloodmap show`: prints both sides whenever a report changes something.
+pub fn show_pad(o: Options, folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let picked = pick(o)
+    let .Some(both) = move picked else { return 1 }
+    let (f, opened) = move both
+    let winpad.Opened { pad, layout } = move opened
+    let .Some(waiter) = winpad.Waiter.open(false) else {
+        pad.close()
+        return 1
+    }
+    let profile = remap.Profile.new(f.vendor, f.product, f.name.clone())
+    match move load_profile(folder, f.vendor, f.product) {
+        .Ok(.Some(l)) => { profile = l.profile }
+        .Ok(.None) => say("There is no profile, so the Xbox side stays at rest"),
+        .Err(why) => say(why),
+    }
+    say("${f.name}: ${layout.buttons.len()} buttons, ${layout.axes.len()} axes, ${layout.hats.len()} hats, reports of ${layout.input_len} bytes, output reports of ${layout.output_len} bytes")
+    say("Ctrl+C ends this")
+    let mapper = remap.Mapper.new(move layout, profile)
+    let report: Vec<u8> = []
+    let shown = ""
+    let end = now_ms() + o.seconds * 1000
+    while o.seconds == 0 || now_ms() < end {
+        let pause: Option<u32> = if o.seconds == 0 { .None } else { .Some((end - std.num.min(end, now_ms())).to_u32()) }
+        let wake = waiter.wait([pad.event()], pause)
+        if wake == .Stop { break }
+        if !(wake is .Ready { .. }) { continue }
+        if !pad.take(mut report) {
+            say("The controller is gone")
+            break
+        }
+        let _ = mapper.feed(report)
+        let line = "raw ${hex_line(report)}\n  pad  ${physical_line(mapper.layout, mapper.input)}\n  xbox ${xbox_line(mapper.state)}"
+        if line != shown {
+            say(line)
+            shown = line
+        }
+    }
+    waiter.close()
+    pad.close()
+    0
+}
+
+/// How long a question waits before it is skipped.
+priv const SKIP_MS: u64 = 10000
+
+/// `bloodmap learn`: asks for each control and writes the profile.
+pub fn learn_pad(o: Options, folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let picked = pick(o)
+    let .Some(both) = move picked else { return 1 }
+    let (f, opened) = move both
+    let winpad.Opened { pad, layout } = move opened
+    let .Some(waiter) = winpad.Waiter.open(false) else {
+        pad.close()
+        return 1
+    }
+    say("Learning ${remap.id_text(f.vendor, f.product)} ${f.name}")
+    say("If the pad has an Analog or Mode button, switch its light on first and leave it alone afterwards.")
+    say("Let go of everything for two seconds. To skip a control, wait ten seconds.")
+    let now = remap.Input.rest()
+    let report: Vec<u8> = []
+    let is_here = true
+    // Some pads report only changes. Without any report the middle is assumed.
+    let settled = now_ms() + 2000
+    while is_here && now_ms() < settled {
+        let wake = waiter.wait([pad.event()], .Some((settled - std.num.min(settled, now_ms())).to_u32()))
+        if wake is .Ready { .. } {
+            is_here = pad.take(mut report)
+            layout.read(report, mut now)
+        }
+    }
+    let profile = remap.Profile.new(f.vendor, f.product, if f.name.is_empty() { "Unnamed pad" } else { f.name.clone() })
+    profile.verified = true
+    if remap.built_in(f.vendor, f.product) is .Some(known) && layout.output_len >= 8 { profile.motors = known.motors }
+    let learner = remap.Learner.new(move profile, layout.clone(), now)
+    let count: u64 = 0
+    while is_here {
+        let .Some(q) = learner.question() else { break }
+        say("> ${q.ask}")
+        let end = now_ms() + SKIP_MS
+        while is_here {
+            let at = now_ms()
+            if at >= end {
+                learner.skip()
+                say("  skipped")
+                break
+            }
+            if !(waiter.wait([pad.event()], .Some((end - at).to_u32())) is .Ready { .. }) { continue }
+            is_here = pad.take(mut report)
+            layout.read(report, mut now)
+            let outcome = learner.observe(now)
+            if outcome is .Learned { source, .. } {
+                say("  ${source.text()}")
+                count += 1
+                break
+            }
+            if outcome is .Taken { target } { say("  that is already ${target.key()}, try again") }
+        }
+    }
+    waiter.close()
+    pad.close()
+    if !is_here || count == 0 {
+        std.sys.Stdio.eprintln(if is_here { "Nothing was pressed, so nothing was saved" } else { "The controller is gone, so nothing was saved" })
+        return 1
+    }
+    let path = profile_path(folder, f.vendor, f.product)
+    let saved = try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(path, learner.profile.text())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !saved {
+        std.sys.Stdio.eprintln("$path cannot be written")
+        return 1
+    }
+    say("Saved $path")
+    say("Check it with: bloodmap show. Then start: bloodmap run")
+    0
+}

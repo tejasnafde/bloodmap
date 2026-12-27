@@ -1,0 +1,7 @@
+/// Report descriptors, profiles, mapping, learning and the bytes sent to the bus driver.
+/// No system access and no FFI: the Windows side is `winpad`.
+Package {
+    name: "remap"
+    version: "0.1.0"
+    caps: []
+}

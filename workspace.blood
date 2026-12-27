@@ -1,0 +1,5 @@
+/// Bloodmap: a small controller remapper for Windows, its libraries and its test tool.
+Workspace {
+    toolchain: "0.0.23"
+    members: ["lib/*", "apps/*"]
+}

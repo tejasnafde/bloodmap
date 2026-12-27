@@ -1,0 +1,188 @@
+/// Where each control sits inside a pad's input report, and how to read it.
+namespace remap
+
+/// One control in an input report. Offsets count from the start of the buffer Windows hands out,
+/// whose first byte is always the report id (0 when the pad does not use ids).
+@derive(Copy, Eq, Show)
+pub struct Field {
+    pub report_id: u8 = 0
+    /// The first bit of the value.
+    pub bit: u32 = 0
+    /// How many bits the value has, 1 to 32.
+    pub size: u32 = 1
+    pub min: i32 = 0
+    pub max: i32 = 1
+    /// The HID usage: page in the high half, id in the low half.
+    pub usage: u32 = 0
+}
+
+/// Every control a pad reports. Each list is in report order.
+pub struct Layout {
+    pub buttons: Vec<Field>
+    pub axes: Vec<Field>
+    pub hats: Vec<Field>
+    /// Bytes in the longest input report, with the id byte.
+    pub input_len: u32
+    /// Bytes in the longest output report, with the id byte, or 0 without one.
+    pub output_len: u32
+}
+
+/// A layout with no controls.
+pub fn Layout.new() -> Layout { Layout { buttons: [], axes: [], hats: [], input_len: 0, output_len: 0 } }
+
+/// The most axes that are read. A pad has 4 to 6.
+pub const MAX_AXES: u64 = 12
+
+/// Hat directions, as bits. A diagonal has two.
+pub const HAT_UP: u8 = 1
+/// See `HAT_UP`.
+pub const HAT_RIGHT: u8 = 2
+/// See `HAT_UP`.
+pub const HAT_DOWN: u8 = 4
+/// See `HAT_UP`.
+pub const HAT_LEFT: u8 = 8
+
+/// What a pad's controls read at one moment.
+@derive(Copy)
+pub struct Input {
+    /// Button 1 is bit 0.
+    pub buttons: u64
+    /// `HAT_UP` and the others.
+    pub hat: u8
+    /// -1 to 1, in the order of `Layout.axes`.
+    pub axes: [f32; 12]
+}
+
+/// Nothing pressed and every axis in the middle.
+pub fn Input.rest() -> Input { Input { buttons: 0, hat: 0, axes: [0.0; 12] } }
+
+/// Files a control under buttons, axes or hats by its usage. Anything else is left out.
+pub fn Layout.add(mut l: Layout, f: Field) {
+    let page = f.usage >> 16
+    let id = f.usage & 0xFFFF
+    if page == PAGE_BUTTON {
+        if id >= 1 && id <= 64 { l.buttons.push(f) }
+    } else if f.usage == USAGE_HAT {
+        l.hats.push(f)
+    } else if axis_name(f.usage) != "" && l.axes.len() < MAX_AXES {
+        l.axes.push(f)
+    }
+}
+
+/// Puts every list in report order, which is what numbers two axes with the same usage.
+pub fn Layout.sort(mut l: Layout) {
+    l.buttons.sort_by { (a: Field, b: Field) -> std.Ordering => a.place().cmp(b.place()) }
+    l.axes.sort_by { (a: Field, b: Field) -> std.Ordering => a.place().cmp(b.place()) }
+    l.hats.sort_by { (a: Field, b: Field) -> std.Ordering => a.place().cmp(b.place()) }
+}
+
+priv fn Field.place(f: Field) -> u64 { f.report_id.to_u64() * 0x1_0000_0000 + f.bit.to_u64() }
+
+/// Updates `input` from one report. Controls that belong to another report id keep their value.
+pub fn Layout.read(l: Layout, report: [u8], mut input: Input) {
+    if report.len() == 0 { return }
+    let id = report[0]
+    for f in l.buttons {
+        if f.report_id == id {
+            let mask = 1u64 << ((f.usage & 0xFFFF) - 1).to_u64()
+            if bits_at(report, f.bit, f.size) != 0 { input.buttons = input.buttons | mask }
+            else { input.buttons = input.buttons & ~mask }
+        }
+    }
+    for i in 0..l.axes.len() {
+        let f = l.axes[i]
+        if f.report_id == id { input.axes[i] = f.level(bits_at(report, f.bit, f.size)) }
+    }
+    if l.hats.len() > 0 && l.hats[0].report_id == id {
+        let f = l.hats[0]
+        input.hat = f.directions(bits_at(report, f.bit, f.size))
+    }
+}
+
+/// `size` bits from bit `start`, lowest first. Bits past the end of the report read as 0.
+pub fn bits_at(report: [u8], start: u32, size: u32) -> u32 {
+    let value: u32 = 0
+    let have: u32 = 0
+    while have < size {
+        let at = start + have
+        let byte = (at / 8).to_u64()
+        let skip = at % 8
+        let take = std.num.min(8 - skip, size - have)
+        if byte < report.len() {
+            let part = (report[byte].to_u32() >> skip) & ((1u32 << take) - 1)
+            value = value | (part << have)
+        }
+        have += take
+    }
+    value
+}
+
+/// The raw bits as a number: signed when the range goes below zero.
+priv fn Field.number(f: Field, raw: u32) -> i64 {
+    let v = raw.to_i64()
+    if f.min < 0 && f.size < 33 && (raw >> (f.size - 1)) & 1 == 1 { v - (1i64 << f.size.to_u64()) } else { v }
+}
+
+/// The range. Some pads declare 255 in one byte, which reads as -1; then all the bits are the range.
+priv fn Field.range(f: Field) -> (i64, i64) {
+    if f.max > f.min { (f.min.to_i64(), f.max.to_i64()) } else { (0, (1i64 << f.size.to_u64()) - 1) }
+}
+
+/// An axis value as -1 to 1.
+priv fn Field.level(f: Field, raw: u32) -> f32 {
+    let (low, high) = f.range()
+    let v = std.num.clamp(f.number(raw), low, high)
+    ((v - low).to_f32() / (high - low).to_f32()) * 2.0 - 1.0
+}
+
+/// A hat value as direction bits. A value outside the range means the hat is not pressed.
+priv fn Field.directions(f: Field, raw: u32) -> u8 {
+    let (low, high) = f.range()
+    let v = f.number(raw)
+    if v < low || v > high { return 0 }
+    let eight: [u8; 8] = [1, 3, 2, 6, 4, 12, 8, 9]
+    let step = (v - low).to_u64()
+    // A four way hat counts 0 to 3.
+    let at = if high - low == 3 { step * 2 } else { step }
+    if at < 8 { eight[at] } else { 0 }
+}
+
+/// The button page.
+pub const PAGE_BUTTON: u32 = 9
+/// The hat switch.
+pub const USAGE_HAT: u32 = 0x0001_0039
+
+/// The name profiles use for an axis usage, or "" when it is not an axis bloodmap reads.
+pub fn axis_name(usage: u32) -> str {
+    match usage {
+        0x0001_0030 => "x", 0x0001_0031 => "y", 0x0001_0032 => "z",
+        0x0001_0033 => "rx", 0x0001_0034 => "ry", 0x0001_0035 => "rz",
+        0x0001_0036 => "slider", 0x0001_0037 => "dial", 0x0001_0038 => "wheel",
+        0x0002_00C4 => "accelerator", 0x0002_00C5 => "brake",
+        _ => "",
+    }
+}
+
+/// The usage for a name from `axis_name`.
+pub fn axis_usage(name: str) -> Option<u32> {
+    for usage in [0x0001_0030u32, 0x0001_0031, 0x0001_0032, 0x0001_0033, 0x0001_0034, 0x0001_0035,
+                  0x0001_0036, 0x0001_0037, 0x0001_0038, 0x0002_00C4, 0x0002_00C5] {
+        if axis_name(usage) == name { return .Some(usage) }
+    }
+    .None
+}
+
+/// What a profile calls the axis at `at`: "x", or "z.2" when the pad has more than one "z".
+pub fn Layout.axis_label(l: Layout, at: u64) -> str {
+    let usage = l.axes[at].usage
+    let total: u64 = 0
+    let mine: u64 = 0
+    for i in 0..l.axes.len() {
+        if l.axes[i].usage == usage {
+            total += 1
+            if i <= at { mine += 1 }
+        }
+    }
+    let name = axis_name(usage)
+    if total > 1 { "$name.$mine" } else { name }
+}

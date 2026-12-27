@@ -1,0 +1,16 @@
+/// A test tool, not part of the product. It plugs in a virtual DualShock 4, which Windows treats as a
+/// plain HID pad, plays a script on it, and reads back what bloodmap makes of it through XInput.
+Package {
+    name: "fakepad"
+    version: "0.1.0"
+    entry: "fakepad.main"
+    caps: [.Stdio, .Clock, .Env]
+    deps: [
+        Dep { name: "remap" }
+        Dep { name: "winpad", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["XInputGetState", "XInputSetState"]
+        windows: Link { libs: ["xinput"] }
+    }
+}

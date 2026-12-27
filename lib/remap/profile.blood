@@ -1,0 +1,281 @@
+/// The profile file: which physical control drives which Xbox control.
+namespace remap
+
+/// Which part of an axis is used.
+@derive(Copy, Eq, Show)
+pub enum Part { Whole, Above, Below }
+
+/// A physical control.
+@derive(Copy, Eq, Show)
+pub enum Source {
+    /// Buttons count from 1.
+    Button { number: u32 },
+    /// `nth` picks one of several axes with the same usage, from 1. 0 is the last of them.
+    Axis { usage: u32, nth: u32, part: Part, invert: bool },
+    /// One of `HAT_UP`, `HAT_RIGHT`, `HAT_DOWN` and `HAT_LEFT`.
+    Hat { direction: u8 },
+}
+
+/// An Xbox control.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    A, B, X, Y, Lb, Rb, Back, Start, Ls, Rs, Guide, Up, Down, Left, Right,
+    LeftTrigger, RightTrigger, LeftX, LeftY, RightX, RightY,
+}
+
+/// Every Xbox control, in the order profiles are written.
+pub const TARGETS: [Target; 21] = [
+    .A, .B, .X, .Y, .Lb, .Rb, .LeftTrigger, .RightTrigger, .Back, .Start, .Ls, .Rs, .Guide,
+    .Up, .Down, .Left, .Right, .LeftX, .LeftY, .RightX, .RightY,
+]
+
+/// The control's name in a profile.
+pub fn Target.key(t: Target) -> str {
+    match t {
+        .A => "a", .B => "b", .X => "x", .Y => "y", .Lb => "lb", .Rb => "rb",
+        .Back => "back", .Start => "start", .Ls => "ls", .Rs => "rs", .Guide => "guide",
+        .Up => "dpad_up", .Down => "dpad_down", .Left => "dpad_left", .Right => "dpad_right",
+        .LeftTrigger => "lt", .RightTrigger => "rt",
+        .LeftX => "left_x", .LeftY => "left_y", .RightX => "right_x", .RightY => "right_y",
+    }
+}
+
+/// How the pad's motors are driven.
+@derive(Copy, Eq, Show)
+pub enum Motors { None, DragonRise }
+
+/// One line of a profile.
+@derive(Copy, Eq, Show)
+pub struct Binding { pub target: Target, pub source: Source }
+
+/// How one kind of pad maps to an Xbox pad.
+pub struct Profile {
+    pub vendor: u16
+    pub product: u16
+    pub name: str
+    /// Whether somebody checked it with the real pad.
+    pub verified: bool
+    pub bindings: Vec<Binding>
+    /// The part of a stick's travel around the middle that counts as nothing, 0 to 0.9.
+    pub left_deadzone: f32
+    pub right_deadzone: f32
+    /// The same for the start of an analog trigger's travel.
+    pub trigger_deadzone: f32
+    pub motors: Motors
+}
+
+/// A profile with nothing mapped.
+pub fn Profile.new(vendor: u16, product: u16, move name: str) -> Profile {
+    Profile {
+        vendor, product, name, verified: false, bindings: []
+        left_deadzone: 0.1, right_deadzone: 0.1, trigger_deadzone: 0.05, motors: .None
+    }
+}
+
+/// The control that drives `t`.
+pub fn Profile.source(p: Profile, t: Target) -> Option<Source> {
+    for b in p.bindings { if b.target == t { return .Some(b.source) } }
+    .None
+}
+
+/// Maps `t`, replacing what drove it before.
+pub fn Profile.bind(mut p: Profile, t: Target, s: Source) {
+    p.bindings.retain { b => b.target != t }
+    p.bindings.push(Binding { target: t, source: s })
+}
+
+/// A profile that cannot be read, with the line where that showed.
+@derive(Eq, Show)
+pub struct BadProfile { pub line: u64, pub why: str }
+
+/// Reads a profile. `device` must come first; everything after it may be left out.
+pub fn parse_profile(text: str) -> Profile fails { BadProfile } {
+    let p = Profile.new(0, 0, "")
+    let has_device = false
+    let line: u64 = 0
+    for whole in text.lines() {
+        line += 1
+        let body = before(whole, "#").trim()
+        if body.is_empty() { continue }
+        let at = body.find("=") ?? body.len()
+        if at == body.len() { fail BadProfile { line, why: "expected name = value" } }
+        let key = std.text.ascii_lower_str(body[..at].trim())
+        let value = body[at + 1..].trim()
+        if key == "device" {
+            let .Some(id) = parse_id(value) else { fail BadProfile { line, why: "device must look like 0079:0006" } }
+            p.vendor = id.0
+            p.product = id.1
+            has_device = true
+        } else if key == "name" {
+            p.name = value.clone()
+        } else if key == "verified" {
+            if value != "yes" && value != "no" { fail BadProfile { line, why: "verified must be yes or no" } }
+            p.verified = value == "yes"
+        } else if key == "rumble" {
+            p.motors = if value == "dragonrise" { .DragonRise } else { .None }
+            if value != "dragonrise" && value != "none" { fail BadProfile { line, why: "rumble must be dragonrise or none" } }
+        } else if key == "left_deadzone" || key == "right_deadzone" || key == "trigger_deadzone" {
+            let part = std.num.parse_f64(value) ?? -1.0
+            if !(part >= 0.0 && part <= 0.9) { fail BadProfile { line, why: "a deadzone goes from 0 to 0.9" } }
+            if key == "left_deadzone" { p.left_deadzone = part.to_f32() }
+            if key == "right_deadzone" { p.right_deadzone = part.to_f32() }
+            if key == "trigger_deadzone" { p.trigger_deadzone = part.to_f32() }
+        } else {
+            let .Some(target) = target_from(key) else { fail BadProfile { line, why: "unknown name: $key" } }
+            if value == "none" { continue }
+            let .Some(source) = parse_source(value) else {
+                fail BadProfile { line, why: "expected button N, axis NAME, axis NAME+, axis NAME- or hat DIRECTION" }
+            }
+            if p.source(target) is .Some(_) { fail BadProfile { line, why: "$key is mapped twice" } }
+            p.bind(target, source)
+        }
+    }
+    if !has_device { fail BadProfile { line, why: "there is no device line" } }
+    p
+}
+
+priv fn before(s: str, mark: str) -> str {
+    let at = s.find(mark) ?? s.len()
+    s[..at].clone()
+}
+
+priv fn target_from(key: str) -> Option<Target> {
+    for t in TARGETS { if t.key() == key { return .Some(t) } }
+    .None
+}
+
+/// "0079:0006" as two numbers.
+pub fn parse_id(text: str) -> Option<(u16, u16)> {
+    if text.len() != 9 || text.byte(4) != 58 { return .None }
+    let vendor = std.num.parse_u64_radix(text[..4], 16) ?? 0x10000
+    let product = std.num.parse_u64_radix(text[5..], 16) ?? 0x10000
+    if vendor > 0xFFFF || product > 0xFFFF { return .None }
+    .Some((vendor.to_u16(), product.to_u16()))
+}
+
+/// Two numbers as "0079:0006".
+pub fn id_text(vendor: u16, product: u16) -> str {
+    let s = ""
+    std.text.push_hex_u64_upper(mut s, vendor.to_u64(), 4)
+    s.push(":")
+    std.text.push_hex_u64_upper(mut s, product.to_u64(), 4)
+    s
+}
+
+/// Reads "button 3", "axis x", "axis y invert", "axis z.2", "axis rx+" or "hat up".
+pub fn parse_source(text: str) -> Option<Source> {
+    let words = [w for w in std.text.ascii_lower_str(text).split(" ") if !w.is_empty()]
+    if words.len() < 2 { return .None }
+    if words[0] == "button" && words.len() == 2 {
+        let n = std.num.parse_u64(words[1]) ?? 0
+        return if n >= 1 && n <= 64 { .Some(.Button { number: n.to_u32() }) } else { .None }
+    }
+    if words[0] == "hat" && words.len() == 2 {
+        for d in [HAT_UP, HAT_RIGHT, HAT_DOWN, HAT_LEFT] {
+            if hat_name(d) == words[1] { return .Some(.Hat { direction: d }) }
+        }
+        return .None
+    }
+    if words[0] != "axis" || words.len() > 3 { return .None }
+    let invert = words.len() == 3
+    if invert && words[2] != "invert" { return .None }
+    let name = words[1].clone()
+    let part: Part = if name.ends_with("+") { .Above } else if name.ends_with("-") { .Below } else { .Whole }
+    if part != .Whole {
+        if invert { return .None }
+        name = name[..name.len() - 1].clone()
+    }
+    let nth: u32 = 0
+    let dot = name.find(".") ?? name.len()
+    if dot < name.len() {
+        nth = (std.num.parse_u64(name[dot + 1..]) ?? 0).to_u32()
+        if nth == 0 || nth > 12 { return .None }
+        name = name[..dot].clone()
+    }
+    let .Some(usage) = axis_usage(name) else { return .None }
+    .Some(.Axis { usage, nth, part, invert })
+}
+
+/// "up", "right", "down" or "left".
+pub fn hat_name(direction: u8) -> str {
+    match direction { 1 => "up", 2 => "right", 4 => "down", 8 => "left", _ => "" }
+}
+
+/// The text `parse_source` reads.
+pub fn Source.text(s: Source) -> str {
+    match s {
+        .Button { number } => "button $number",
+        .Hat { direction } => "hat ${hat_name(direction)}",
+        .Axis { usage, nth, part, invert } => {
+            let which = if nth > 0 { ".$nth" } else { "" }
+            let end = match part { .Whole => "", .Above => "+", .Below => "-" }
+            let turn = if invert { " invert" } else { "" }
+            "axis ${axis_name(usage)}$which$end$turn"
+        }
+    }
+}
+
+/// The text `parse_profile` reads.
+pub fn Profile.text(p: Profile) -> str {
+    let s = "# bloodmap profile. Lines are: xbox control = physical control\n"
+    s.push("# Physical controls: button N, axis NAME, axis NAME invert, axis NAME+, axis NAME-, hat DIRECTION\n")
+    s.push("device = ${id_text(p.vendor, p.product)}\n")
+    s.push("name = ${p.name}\n")
+    s.push("verified = ${if p.verified { "yes" } else { "no" }}\n\n")
+    for t in TARGETS {
+        let value = if p.source(t) is .Some(source) { source.text() } else { "none" }
+        s.push("${t.key()} = $value\n")
+    }
+    s.push("\nleft_deadzone = ${hundredths(p.left_deadzone)}\n")
+    s.push("right_deadzone = ${hundredths(p.right_deadzone)}\n")
+    s.push("trigger_deadzone = ${hundredths(p.trigger_deadzone)}\n")
+    s.push("rumble = ${if p.motors == .DragonRise { "dragonrise" } else { "none" }}\n")
+    s
+}
+
+priv fn hundredths(v: f32) -> str {
+    let n = (v * 100.0 + 0.5).to_u64()
+    if n % 100 < 10 { "${n / 100}.0${n % 100}" } else { "${n / 100}.${n % 100}" }
+}
+
+/// The profile bloodmap has for a pad without a file, if any.
+pub fn built_in(vendor: u16, product: u16) -> Option<Profile> {
+    if vendor != 0x0079 || product != 0x0006 { return .None }
+    let made = try { .Some(parse_profile(DRAGONRISE)?) } catch { BadProfile { .. } => .None }
+    move made
+}
+
+/// The generic DragonRise pad, sold under many names. The buttons, the d-pad and the left stick
+/// follow what other projects recorded for this id. The right stick is the least certain: the pad
+/// lists two "z" axes, and Linux users report the second one as the live one.
+pub const DRAGONRISE: str = """
+# Built in, and not verified with a real pad. Run: bloodmap learn
+device = 0079:0006
+name = Generic DragonRise USB pad
+verified = no
+
+a = button 3
+b = button 2
+x = button 4
+y = button 1
+lb = button 5
+rb = button 6
+lt = button 7
+rt = button 8
+back = button 9
+start = button 10
+ls = button 11
+rs = button 12
+dpad_up = hat up
+dpad_down = hat down
+dpad_left = hat left
+dpad_right = hat right
+left_x = axis x
+left_y = axis y invert
+right_x = axis z
+right_y = axis rz invert
+
+left_deadzone = 0.10
+right_deadzone = 0.10
+rumble = dragonrise
+"""

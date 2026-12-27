@@ -1,0 +1,211 @@
+/// Physical pads: finding them, reading them and running their motors.
+namespace winpad
+
+/// A pad that is plugged in.
+pub struct Found {
+    /// Windows' name for the device. Stays the same while it is plugged in.
+    pub path: str
+    pub name: str
+    pub vendor: u16
+    pub product: u16
+    /// An Xbox pad, real or virtual. Games see it already, so bloodmap leaves it alone.
+    pub is_xbox: bool
+    priv wide: Vec<u16>
+}
+
+/// Every joystick and gamepad. Opening for this needs no access, so pads in use are found too.
+pub fn find_pads() -> Vec<Found> needs { Kernel, Hid, Devices } {
+    let found: Vec<Found> = []
+    for wide in move interfaces(hid_class()) {
+        let device = Kernel.create_file(wide.view_of(), 0, 3, .None, 3, 0, 0)
+        if device == INVALID_HANDLE { continue }
+        defer { let _ = Kernel.close(device) }
+        let a = HidAttributes {}
+        if Hid.attributes(device, mut a) == 0 { continue }
+        let usage = usage_of(device) ?? 0
+        if !remap.is_pad(usage) { continue }
+        let path = std.text.ascii_lower_str(wide_text(wide.view_of()))
+        found.push(Found {
+            is_xbox: path.contains("&ig_"), path, name: product_name(device)
+            vendor: a.vendor, product: a.product, wide: move wide
+        })
+    }
+    move found
+}
+
+/// The device paths of one class, each with its closing 0.
+priv fn interfaces(class: Guid) -> Vec<Vec<u16>> needs { Devices } {
+    let paths: Vec<Vec<u16>> = []
+    // The list can grow between asking for its size and reading it.
+    for _ in 0..4 {
+        let units: u32 = 0
+        if Devices.list_size(mut units, class, .None, 0) != 0 || units <= 1 { return paths }
+        let all = Vec.filled<u16>(units.to_u64(), 0)
+        if Devices.list(class, .None, mut all, units, 0) != 0 { continue }
+        let one: Vec<u16> = []
+        for u in all {
+            if u == 0 && one.len() == 0 { break }
+            one.push(u)
+            if u == 0 { paths.push(std.mem.take(mut one)) }
+        }
+        return paths
+    }
+    paths
+}
+
+priv fn wide_text(units: [u16]) -> str {
+    let s = ""
+    for u in units {
+        if u == 0 { break }
+        s.push_byte(if u >= 32 && u < 127 { u.to_u8() } else { 63 })
+    }
+    s
+}
+
+priv fn product_name(device: u64) -> str needs { Hid } {
+    let units = Vec.filled<u16>(126, 0)
+    if Hid.product(device, mut units, 252) == 0 { return "" }
+    wide_text(units.view_of()).trim().clone()
+}
+
+priv const HIDP_SUCCESS: i32 = 0x0011_0000
+
+priv fn usage_of(device: u64) -> Option<u32> needs { Hid } {
+    let raw: u64 = 0
+    if Hid.preparsed(device, mut raw) == 0 { return .None }
+    let .Some(data) = addr(raw) else { return .None }
+    defer { let _ = Hid.free_preparsed(data) }
+    let bytes = Vec.filled<u8>(remap.HID_CAPS_SIZE, 0)
+    if Hid.caps(data, mut bytes) == HIDP_SUCCESS { .Some(remap.read_caps(bytes).usage) } else { .None }
+}
+
+/// Builds the layout through hid.dll. Windows does not say at which bit a control sits, so each one is
+/// set to 1 in an empty report to see which bit appears. Reading then needs no more calls.
+priv fn layout_of(device: u64) -> Option<remap.Layout> needs { Hid } {
+    let raw: u64 = 0
+    if Hid.preparsed(device, mut raw) == 0 { return .None }
+    let .Some(data) = addr(raw) else { return .None }
+    defer { let _ = Hid.free_preparsed(data) }
+    let bytes = Vec.filled<u8>(remap.HID_CAPS_SIZE, 0)
+    if Hid.caps(data, mut bytes) != HIDP_SUCCESS { return .None }
+    let caps = remap.read_caps(bytes)
+    let l = remap.Layout.new()
+    l.input_len = caps.input_len
+    l.output_len = caps.output_len
+    if caps.button_caps > 0 {
+        let items = Vec.filled<u8>(caps.button_caps.to_u64() * remap.HID_ITEM_SIZE, 0)
+        let count = caps.button_caps.to_u16()
+        if Hid.button_caps(0, mut items, mut count, data) == HIDP_SUCCESS {
+            for i in 0..count.to_u64() { probe(data, remap.read_button_item(items, i), mut l) }
+        }
+    }
+    if caps.value_caps > 0 {
+        let items = Vec.filled<u8>(caps.value_caps.to_u64() * remap.HID_ITEM_SIZE, 0)
+        let count = caps.value_caps.to_u16()
+        if Hid.value_caps(0, mut items, mut count, data) == HIDP_SUCCESS {
+            for i in 0..count.to_u64() { probe(data, remap.read_value_item(items, i), mut l) }
+        }
+    }
+    l.sort()
+    .Some(move l)
+}
+
+/// Finds the bit of every control in `item` and adds them.
+priv fn probe(data: Addr, item: remap.HidItem, mut l: remap.Layout) needs { Hid } {
+    if item.is_alias || !item.is_absolute || item.last < item.first || item.size > 32 { return }
+    for i in 0..=item.last - item.first {
+        let report = Vec.filled<u8>(l.input_len.to_u64(), 0)
+        report[0] = item.report_id
+        let count: u32 = 1
+        let one = HidData { index: (item.index + i).to_u16(), value: 1 }
+        if Hid.set_data(0, one, mut count, data, mut report, l.input_len) != HIDP_SUCCESS { continue }
+        if remap.first_bit(report) is .Some(bit) {
+            l.add(remap.Field {
+                report_id: item.report_id, bit, size: item.size, min: item.min, max: item.max
+                usage: (item.page << 16) | (item.first + i)
+            })
+        }
+    }
+}
+
+/// An open pad, with a read always waiting for its next report.
+pub struct HidPad {
+    pub path: str
+    /// Whether other programs are kept from opening the pad.
+    pub is_exclusive: bool
+    /// Whether the pad accepts output reports.
+    pub can_write: bool
+    priv device: u64
+    priv request: Request
+    priv is_pending: bool
+}
+
+/// An open pad and its controls.
+pub struct Opened { pub pad: HidPad, pub layout: remap.Layout }
+
+/// Opens a pad and starts reading. With `exclusive` it first tries to be the only one: a game that
+/// starts later then cannot open the pad. That fails when something else has it open already, and the
+/// pad is shared instead.
+pub fn open_pad(f: Found, exclusive: bool) -> Option<Opened> needs { Kernel, Hid } {
+    let device = INVALID_HANDLE
+    let is_exclusive = false
+    let can_write = false
+    // Reading and writing, then reading only; alone, then shared.
+    for alone in [true, false] {
+        if alone && !exclusive { continue }
+        for write in [true, false] {
+            if device != INVALID_HANDLE { continue }
+            let access: u32 = if write { 0xC000_0000 } else { 0x8000_0000 }
+            device = Kernel.create_file(f.wide.view_of(), access, if alone { 0 } else { 3 }, .None, 3, 0x4000_0000, 0)
+            is_exclusive = alone
+            can_write = write
+        }
+    }
+    if device == INVALID_HANDLE { return .None }
+    let made: Option<remap.Layout> = layout_of(device)
+    let .Some(layout) = move made else {
+        let _ = Kernel.close(device)
+        return .None
+    }
+    let .Some(request) = request_new(layout.input_len) else {
+        let _ = Kernel.close(device)
+        return .None
+    }
+    let pad = HidPad { path: f.path.clone(), is_exclusive, can_write, device, request, is_pending: false }
+    if !pad.start() {
+        pad.close()
+        return .None
+    }
+    .Some(Opened { pad: move pad, layout: move layout })
+}
+
+priv fn HidPad.start(mut p: HidPad) -> bool needs { Kernel } {
+    let none: Option<Count> = .None
+    let ok = Kernel.read_file(addr(p.device), .Some(p.request.buffer()), p.request.size, mut none, .Some(p.request.block))
+    p.is_pending = ok != 0 || Kernel.last_error() == ERROR_IO_PENDING
+    p.is_pending
+}
+
+/// The event that is set when a report has arrived.
+pub fn HidPad.event(p: HidPad) -> u64 { p.request.event }
+
+/// Takes the report that arrived and starts the next read. False when the pad is gone.
+pub fn HidPad.take(mut p: HidPad, mut report: Vec<u8>) -> bool needs { Kernel } {
+    report.clear()
+    p.is_pending = false
+    let .Some(done) = request_result(p.request, p.device, false) else { return false }
+    for _ in 0..done { report.push(0) }
+    if done > 0 { Kernel.copy_out(mut report, p.request.buffer(), done.to_u64()) }
+    p.start()
+}
+
+/// Sends one output report. False when the pad refused it.
+pub fn HidPad.send(p: HidPad, report: [u8]) -> bool needs { Hid } {
+    Hid.set_output(p.device, report, report.len().to_u32()) != 0
+}
+
+/// Stops reading and closes the pad.
+pub fn HidPad.close(move p: HidPad) needs { Kernel } {
+    request_free(p.request, p.device, p.is_pending)
+    let _ = Kernel.close(p.device)
+}

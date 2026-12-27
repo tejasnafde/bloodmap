@@ -1,0 +1,97 @@
+/// The requests ViGEmBus understands, as bytes. The numbers come from the driver's public header,
+/// `BusShared.h`. Everything here is plain arithmetic, so it is tested without the driver.
+namespace remap
+
+/// `CTL_CODE` for a buffered request to a bus device.
+priv fn code(function: u32, access: u32) -> u32 { (0x2A << 16) | (access << 14) | (function << 2) }
+
+priv const WRITE: u32 = 2
+priv const READ_WRITE: u32 = 3
+
+/// Creates a virtual pad.
+pub fn code_plug() -> u32 { code(0x801, WRITE) }
+/// Removes a virtual pad.
+pub fn code_unplug() -> u32 { code(0x802, WRITE) }
+/// Asks whether the driver speaks this version.
+pub fn code_version() -> u32 { code(0x803, WRITE) }
+/// Returns once a new virtual pad works. Drivers before 1.17 do not know it.
+pub fn code_wait_ready() -> u32 { code(0x804, WRITE) }
+/// Returns when a game changes the motors or the lights.
+pub fn code_notification() -> u32 { code(0xA01, READ_WRITE) }
+/// Sends the state of a virtual Xbox pad.
+pub fn code_xbox_report() -> u32 { code(0xA02, WRITE) }
+/// Sends the state of a virtual DualShock 4 pad. Only the test tool uses it.
+pub fn code_ds4_report() -> u32 { code(0xA03, WRITE) }
+/// Asks which XInput slot a virtual pad got.
+pub fn code_user_index() -> u32 { code(0xA07, READ_WRITE) }
+
+/// What a virtual pad pretends to be.
+@derive(Copy, Eq, Show)
+pub enum Model { Xbox360, DualShock4 }
+
+/// Every request starts with its own size.
+priv fn sized(size: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(size.to_u64())
+    b.push_u32_le(size)
+    b
+}
+
+/// `VIGEM_CHECK_VERSION`.
+pub fn version_request() -> Vec<u8> {
+    let b = sized(8)
+    b.push_u32_le(1)
+    b.into_vec()
+}
+
+/// `VIGEM_PLUGIN_TARGET`. Ids of 0 let the driver use the model's own.
+pub fn plug_request(serial: u32, model: Model) -> Vec<u8> {
+    let b = sized(16)
+    b.push_u32_le(serial)
+    b.push_u32_le(if model == .Xbox360 { 0 } else { 2 })
+    b.push_u32_le(match model { .Xbox360 => 0x028E_045E, .DualShock4 => 0x05C4_054C })
+    b.into_vec()
+}
+
+/// `VIGEM_UNPLUG_TARGET` and `VIGEM_WAIT_DEVICE_READY`, which look the same.
+pub fn serial_request(serial: u32) -> Vec<u8> {
+    let b = sized(8)
+    b.push_u32_le(serial)
+    b.into_vec()
+}
+
+/// `XUSB_REQUEST_NOTIFICATION` and `XUSB_GET_USER_INDEX`, 12 bytes that the driver fills in.
+pub fn answer_request(serial: u32) -> Vec<u8> {
+    let b = sized(12)
+    b.push_u32_le(serial)
+    b.push_u32_le(0)
+    b.into_vec()
+}
+
+/// `XUSB_SUBMIT_REPORT`.
+pub fn xbox_request(serial: u32, s: XboxState) -> Vec<u8> {
+    let b = sized(20)
+    b.push_u32_le(serial)
+    b.push_u16_le(s.buttons)
+    b.push_byte(s.left_trigger)
+    b.push_byte(s.right_trigger)
+    for v in [s.left_x, s.left_y, s.right_x, s.right_y] { b.push_u16_le(v.to_u16()) }
+    b.into_vec()
+}
+
+/// `DS4_SUBMIT_REPORT` around the nine bytes of a DualShock 4 report.
+pub fn ds4_request(serial: u32, report: [u8; 9]) -> Vec<u8> {
+    let b = sized(20)
+    b.push_u32_le(serial)
+    b.push_bytes(report)
+    while b.len() < 20 { b.push_byte(0) }
+    b.into_vec()
+}
+
+/// The motor speeds a game asked for.
+@derive(Copy, Eq, Show)
+pub struct Rumble { pub strong: u8 = 0, pub weak: u8 = 0 }
+
+/// Reads a filled in `XUSB_REQUEST_NOTIFICATION`.
+pub fn read_rumble(answer: [u8]) -> Rumble {
+    if answer.len() < 10 { Rumble {} } else { Rumble { strong: answer[8], weak: answer[9] } }
+}
