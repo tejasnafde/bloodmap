@@ -9,8 +9,10 @@ Package {
         symbols: [
             "AllocConsole",
             "AppendMenuW",
+            "CM_Get_DevNode_PropertyW",
             "CM_Get_Device_Interface_ListW",
             "CM_Get_Device_Interface_List_SizeW",
+            "CM_Locate_DevNodeW",
             "CM_Register_Notification",
             "CM_Unregister_Notification",
             "CancelIoEx",
@@ -31,6 +33,7 @@ Package {
             "EndMenu",
             "FindWindowW",
             "GetConsoleCP",
+            "GetCurrentProcessId",
             "GetCursorPos",
             "GetFullPathNameW",
             "GetLastError",
@@ -43,6 +46,7 @@ Package {
             "HidD_GetAttributes",
             "HidD_GetPreparsedData",
             "HidD_GetProductString",
+            "HidD_SetNumInputBuffers",
             "HidD_SetOutputReport",
             "HidP_GetButtonCaps",
             "HidP_GetCaps",
@@ -53,6 +57,7 @@ Package {
             "OpenEventA",
             "PeekMessageW",
             "PostMessageW",
+            "ProcessIdToSessionId",
             "ReadFile",
             "RegDeleteKeyValueW",
             "RegDeleteKeyW",
@@ -69,10 +74,12 @@ Package {
             "Sleep",
             "TrackPopupMenu",
             "WaitForMultipleObjects",
+            "XInputGetState",
+            "XInputSetState",
             "bloodmap_on_ctrl",
             "bloodmap_on_device",
             "bloodmap_on_message",
         ]
-        windows: Link { libs: ["hid", "cfgmgr32", "user32", "shell32", "advapi32"] }
+        windows: Link { libs: ["hid", "cfgmgr32", "user32", "shell32", "advapi32", "xinput"] }
     }
 }

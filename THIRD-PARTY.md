@@ -31,7 +31,7 @@ Bloodmap copies no third-party source.
 ## Used at run time, not shipped here
 
 - **[ViGEmBus](https://github.com/nefarius/ViGEmBus)** by Nefarius Software Solutions, BSD 3-Clause: the driver that provides the virtual Xbox pad. The user installs it. The project is retired and its last release is 1.22.0.
-- hid.dll, cfgmgr32.dll and kernel32.dll are parts of Windows.
+- hid.dll, cfgmgr32.dll, kernel32.dll, user32.dll, shell32.dll and advapi32.dll are parts of Windows.
 
 ## Learned from
 

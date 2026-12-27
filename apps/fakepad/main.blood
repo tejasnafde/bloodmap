@@ -2,22 +2,6 @@
 /// `fakepad play SECONDS` keep a pad still or moving while memory and processor time are measured.
 namespace fakepad
 
-/// `XINPUT_STATE`.
-@repr(C)
-@derive(Copy)
-priv struct XinputState { packet: u32 = 0, buttons: u16 = 0, lt: u8 = 0, rt: u8 = 0, lx: i16 = 0, ly: i16 = 0, rx: i16 = 0, ry: i16 = 0 }
-
-/// `XINPUT_VIBRATION`.
-@repr(C)
-@derive(Copy)
-priv struct XinputVibration { left: u16 = 0, right: u16 = 0 }
-
-@target(os: "windows")
-pub extern service Xinput {
-    priv fn get_state(slot: u32, mut state: XinputState) -> u32 = "XInputGetState";
-    priv fn set_state(slot: u32, vibration: XinputVibration) -> u32 = "XInputSetState";
-}
-
 /// A DualShock 4 report with everything at rest. The low half of byte 4 is the hat, and 8 is its middle.
 priv const REST: [u8; 9] = [128, 128, 128, 128, 8, 0, 0, 0, 0]
 
@@ -40,18 +24,15 @@ priv fn steps() -> Vec<Step> {
 }
 
 /// The first XInput slot with a pad.
-priv fn first_slot() -> Option<u32> needs { Xinput } {
-    for slot in 0..4u32 {
-        let s = XinputState {}
-        if Xinput.get_state(slot, mut s) == 0 { return .Some(slot) }
-    }
-    .None
+priv fn first_slot() -> Option<u32> needs { winpad.Xinput } {
+    let slots = winpad.game_slots()
+    if slots.len() > 0 { .Some(slots[0]) } else { .None }
 }
 
 priv fn sleep(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
 
 /// Waits up to ten seconds for a slot to fill or to empty.
-priv fn wait_slot(want: bool) -> Option<u32> needs { Xinput, std.sys.Clock } {
+priv fn wait_slot(want: bool) -> Option<u32> needs { winpad.Xinput, std.sys.Clock } {
     let slot: Option<u32> = .None
     for _ in 0..100 {
         slot = first_slot()
@@ -62,9 +43,9 @@ priv fn wait_slot(want: bool) -> Option<u32> needs { Xinput, std.sys.Clock } {
 }
 
 /// `near` because the middle of 0 to 255 is not a whole number, which bends a full stick a little.
-priv fn matches(s: XinputState, w: remap.XboxState) -> bool {
-    s.buttons == w.buttons && s.lt == w.left_trigger && s.rt == w.right_trigger
-        && near(s.lx, w.left_x) && near(s.ly, w.left_y) && near(s.rx, w.right_x) && near(s.ry, w.right_y)
+priv fn matches(s: remap.XboxState, w: remap.XboxState) -> bool {
+    s.buttons == w.buttons && s.left_trigger == w.left_trigger && s.right_trigger == w.right_trigger
+        && near(s.left_x, w.left_x) && near(s.left_y, w.left_y) && near(s.right_x, w.right_x) && near(s.right_y, w.right_y)
 }
 
 priv fn near(a: i16, b: i16) -> bool {
@@ -78,7 +59,7 @@ priv fn report(name: str, ok: bool, mut failures: u64) needs { std.sys.Stdio } {
     if !ok { failures += 1 }
 }
 
-priv fn check(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.Devices, Xinput, std.sys.Clock, std.sys.Stdio } {
+priv fn check(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.Devices, winpad.Xinput, std.sys.Clock, std.sys.Stdio } {
     let failures: u64 = 0
     report("no virtual Xbox pad before the pad is plugged in", first_slot() is .None, mut failures)
     let .Some(serial) = bus.plug(.DualShock4) else {
@@ -91,23 +72,23 @@ priv fn check(bus: winpad.Bus) -> u64 needs { winpad.Kernel, winpad.Hid, winpad.
     sleep(1000)
     for step in steps() {
         let sent = bus.submit_ds4(serial, step.report)
-        let s = XinputState {}
+        let s = remap.XboxState {}
         let ok = false
         for _ in 0..50 {
             sleep(10)
-            let _ = Xinput.get_state(slot, mut s)
+            s = winpad.game_view(slot) ?? remap.XboxState {}
             ok = matches(s, step.want)
             if ok { break }
         }
         report(step.name, sent && ok, mut failures)
         if !(sent && ok) {
-            std.sys.Stdio.eprintln("      sent $sent, got buttons ${s.buttons} triggers ${s.lt} ${s.rt} left ${s.lx} ${s.ly} right ${s.rx} ${s.ry}")
+            std.sys.Stdio.eprintln("      sent $sent, got buttons ${s.buttons} triggers ${s.left_trigger} ${s.right_trigger} left ${s.left_x} ${s.left_y} right ${s.right_x} ${s.right_y}")
         }
     }
-    // bloodmap --verbose prints this request; the workflow looks for it.
-    report("a game can ask for rumble", Xinput.set_state(slot, XinputVibration { left: 0xC800, right: 0x6400 }) == 0, mut failures)
+    // bloodmap prints this request; the workflow looks for it.
+    report("a game can ask for rumble", winpad.ask_rumble(slot, remap.Rumble { strong: 200, weak: 100 }), mut failures)
     sleep(500)
-    let _ = Xinput.set_state(slot, XinputVibration {})
+    let _ = winpad.ask_rumble(slot, remap.Rumble {})
     bus.unplug(serial)
     report("unplugging the pad removes the virtual one", wait_slot(false) is .None, mut failures)
     if bus.plug(.DualShock4) is .Some(again) {
@@ -139,9 +120,9 @@ priv fn teach(bus: winpad.Bus) -> u64 needs { winpad.Kernel, std.sys.Clock } {
     ]
     for a in answers {
         let _ = bus.submit_ds4(serial, a)
-        sleep(200)
+        sleep(300)
         let _ = bus.submit_ds4(serial, REST)
-        sleep(200)
+        sleep(300)
     }
     sleep(3000)
     bus.unplug(serial)
@@ -170,7 +151,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env } {
     let args = std.os.args()
     if args.len() == 0 { return 2 }
     let seconds = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 10 } else { 10 }
-    provide { winpad.Windows, Xinput } {
+    provide { winpad.Windows, winpad.Xinput } {
         let opened = winpad.Bus.open()
         let .Ok(bus) = move opened else {
             std.sys.Stdio.eprintln("the ViGEmBus driver was not found")

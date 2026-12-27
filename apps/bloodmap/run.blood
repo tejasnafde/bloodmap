@@ -3,6 +3,7 @@ namespace bloodmap
 
 /// One physical pad and its virtual one.
 priv struct Slot {
+    id: str
     name: str
     line: PadLine
     pad: winpad.HidPad
@@ -19,6 +20,8 @@ priv struct Slot {
     is_awake: bool
     /// How often in a row the driver refused the latest state.
     tries: u64
+    /// The last raw report. Only kept for `--json`.
+    raw: Vec<u8>
 }
 
 /// What an event is about.
@@ -33,6 +36,9 @@ pub struct PadLine {
     /// Where its profile came from, or "" while it has none that works.
     pub profile: str
 }
+
+/// After this many refusals in a row, bloodmap tries less often.
+priv const PATIENCE: u64 = 100
 
 /// The most pads at once: XInput has four slots.
 priv const MOST_PADS: u64 = 4
@@ -60,11 +66,16 @@ pub struct Runner {
     looks: u64
     next_look: u64
     sees_devices: bool
+    /// Print JSON lines.
+    json: bool
+    start: u64
+    /// When a virtual pad changed last.
+    active: u64
     /// Set when something the tray shows may have changed.
     is_changed: bool
 }
 
-priv fn say(line: str) needs { std.sys.Stdio } {
+pub fn say(line: str) needs { std.sys.Stdio } {
     // A program in the background may have no output, and that must not stop it.
     let _ = try std.sys.Stdio.write_out("$line\n")
 }
@@ -78,45 +89,58 @@ pub fn bus_text(problem: winpad.BusProblem) -> str {
     }
 }
 
-/// Runs until stopped. Returns the exit status.
+/// Runs until stopped, or until a limit from the options. Returns the exit status.
 pub fn run_pads(o: Options, move folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let .Some(waiter) = winpad.Waiter.open(true) else {
         std.sys.Stdio.eprintln("bloodmap already runs, maybe in the tray. Stop it with: bloodmap stop")
-        return 1
+        return EXIT_RUNNING
     }
     let bus = match winpad.Bus.open() {
         .Ok(b) => b,
         .Err(problem) => {
             std.sys.Stdio.eprintln(bus_text(problem))
             waiter.close()
-            return 1
+            return EXIT_NO_DRIVER
         }
     }
     let r = Runner.new(move bus, move folder, o.verbose, waiter.sees_devices(), .None)
+    r.json = o.json
+    r.start = now_ms()
+    r.active = r.start
+    let limit = Limit.new(o, r.start)
     r.scan()
-    if r.slots.len() == 0 { say("Waiting for a controller") }
-    let end: Option<u64> = if o.seconds > 0 { .Some(now_ms() + o.seconds * 1000) } else { .None }
-    while true {
-        if end is .Some(at) && now_ms() >= at { break }
-        let left = r.tick(end)
+    if r.slots.len() == 0 { r.note("{\"event\":\"waiting\",\"ms\":0}", "Waiting for a controller") }
+    let reason = ""
+    while reason.is_empty() {
+        let left = r.tick(limit.due())
         match waiter.wait(r.events.view_of(), left) {
-            .Stop => break,
+            .Stop => { reason = "stopped" }
             .Devices => r.look_again(3),
             .Timeout | .Messages => {}
             .Ready { index } => { let _ = r.handle(index) }
         }
+        limit.touch(r.active)
+        if reason.is_empty() { reason = limit.reason(now_ms()).clone() }
     }
+    let ms = r.ms()
+    let json = r.json
     r.close()
     waiter.close()
-    say("Stopped")
-    0
+    say(if json { end_json(ms, reason, EXIT_OK) } else { "Stopped" })
+    EXIT_OK
 }
+
+/// Prints an event in the form that was asked for.
+priv fn Runner.note(r: Runner, json: str, text: str) needs { std.sys.Stdio } { say(if r.json { json } else { text }) }
+
+/// Milliseconds since the start.
+priv fn Runner.ms(r: Runner) -> u64 needs { std.sys.Clock } { now_ms() - r.start }
 
 /// No pads yet. With a `news` list, what is told is also kept there.
 pub fn Runner.new(move bus: winpad.Bus, move folder: str, verbose: bool, sees_devices: bool, move news: Option<Vec<str>>) -> Runner {
     Runner {
         bus, slots: [], events: [], owners: [], report: [], folder, verbose, told: [], news, idle: []
-        is_paused: false, child: 0, looks: 0, next_look: 0, sees_devices, is_changed: true
+        is_paused: false, child: 0, looks: 0, next_look: 0, sees_devices, is_changed: true, json: false, start: 0, active: 0
     }
 }
 
@@ -134,7 +158,7 @@ pub fn Runner.tick(mut r: Runner, end: Option<u64>) -> Option<u32> needs { winpa
         r.send_waiting()
         due = .Some(std.num.min(due ?? now + pause, now + pause))
     }
-    if due is .Some(at) { .Some(std.num.min(at - std.num.min(at, now), 60000).to_u32()) } else { .None }
+    sleep_for(due, now)
 }
 
 /// Looks for pads now and `times` more, half a second apart. A device that just arrived may need a
@@ -180,14 +204,15 @@ pub fn Runner.rest(r: Runner) needs { winpad.Kernel, winpad.Hid } {
 }
 
 /// Sends the real states again after `rest`.
-pub fn Runner.unrest(mut r: Runner) needs { winpad.Kernel } {
+pub fn Runner.unrest(mut r: Runner) needs { winpad.Kernel, std.sys.Stdio, std.sys.Clock } {
     for i in 0..r.slots.len() { r.send(i) }
 }
 
-/// Waits for a program too. `handle` returns true when it ended.
-pub fn Runner.watch_child(mut r: Runner, child: u64) {
+/// Waits for the learn window too. `handle` returns true when it ended. Until then there are no virtual
+/// pads: Windows 11 lets an Xbox pad move around the desktop, so the presses would open menus.
+pub fn Runner.watch_child(mut r: Runner, child: u64) needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     r.child = child
-    r.list_events()
+    r.reload()
 }
 
 /// The program that `watch_child` got, or 0.
@@ -220,14 +245,15 @@ pub fn Runner.pads(r: Runner) -> Vec<PadLine> {
     all
 }
 
-priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+/// The time in milliseconds.
+pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
 
 /// Opens every pad that is new and has a profile.
-pub fn Runner.scan(mut r: Runner) needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio } {
+pub fn Runner.scan(mut r: Runner) needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     r.idle.clear()
     for f in winpad.find_pads() {
         if f.is_xbox || r.has(f.path) { continue }
-        if r.is_paused || r.slots.len() >= MOST_PADS {
+        if r.is_paused || r.child != 0 || r.slots.len() >= MOST_PADS {
             r.idle.push(PadLine { name: f.name.clone(), vendor: f.vendor, product: f.product, profile: "" })
             continue
         }
@@ -235,8 +261,8 @@ pub fn Runner.scan(mut r: Runner) needs { winpad.Kernel, winpad.Hid, winpad.Devi
         let id = remap.id_text(f.vendor, f.product)
         let loaded = load_profile(r.folder, f.vendor, f.product)
         match move loaded {
-            .Err(why) => r.tell(f.path, why),
-            .Ok(.None) => r.tell(f.path, "$id ${f.name}: no profile. Make one with: bloodmap learn --device $id"),
+            .Err(why) => r.tell(f.path, id, why),
+            .Ok(.None) => r.tell(f.path, id, "$id ${f.name}: no profile. Make one with: bloodmap learn --device $id"),
             .Ok(.Some(l)) => r.add(f, move l),
         }
         if r.slots.len() == before {
@@ -252,10 +278,10 @@ priv fn Runner.has(r: Runner, path: str) -> bool {
 }
 
 /// Says something about a pad once and not at every scan.
-priv fn Runner.tell(mut r: Runner, path: str, line: str) needs { std.sys.Stdio } {
+priv fn Runner.tell(mut r: Runner, path: str, path_id: str, line: str) needs { std.sys.Stdio, std.sys.Clock } {
     let whole = "$path $line"
     if r.told.contains(whole) { return }
-    say(line)
+    r.note(problem_json(r.ms(), path_id, line), line)
     r.told.push(move whole)
     let held = std.mem.replace(mut r.news, .None)
     if move held is .Some(lines) {
@@ -264,16 +290,16 @@ priv fn Runner.tell(mut r: Runner, path: str, line: str) needs { std.sys.Stdio }
     }
 }
 
-priv fn Runner.add(mut r: Runner, f: winpad.Found, move l: Loaded) needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Stdio } {
+priv fn Runner.add(mut r: Runner, f: winpad.Found, move l: Loaded) needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Stdio, std.sys.Clock } {
     let id = remap.id_text(f.vendor, f.product)
     let opened = winpad.open_pad(f)
     let .Some(o) = move opened else {
-        r.tell(f.path, "$id ${f.name}: cannot be opened. Another program may be keeping it")
+        r.tell(f.path, id, "$id ${f.name}: cannot be opened. Another program may be keeping it")
         return
     }
     let winpad.Opened { pad, layout } = move o
     let .Some(serial) = r.bus.plug(.Xbox360) else {
-        r.tell(f.path, "The driver did not create a virtual controller")
+        r.tell(f.path, id, "The driver did not create a virtual controller")
         pad.close()
         return
     }
@@ -282,14 +308,16 @@ priv fn Runner.add(mut r: Runner, f: winpad.Found, move l: Loaded) needs { winpa
     let checked = if l.profile.verified { "" } else { ", not verified" }
     let rumble = r.bus.watch_rumble(serial)
     let mapper = remap.Mapper.new(move layout, l.profile)
-    say("$id ${f.name}: now a virtual Xbox controller (profile: ${l.from}$checked; rumble: ${if motors == .None { "no" } else { "yes" }})")
+    let has_rumble = motors != .None
+    r.note("{\"event\":\"found\",\"ms\":${r.ms()},\"id\":${quoted(id)},\"name\":${quoted(f.name)},\"profile\":${quoted(l.from)},\"verified\":${l.profile.verified},\"rumble\":$has_rumble}",
+        "$id ${f.name}: now a virtual Xbox controller (profile: ${l.from}$checked; rumble: ${if has_rumble { "yes" } else { "no" }})")
     let line = PadLine { name: f.name.clone(), vendor: f.vendor, product: f.product, profile: l.from.clone() }
-    r.slots.push(Slot { name: "$id ${f.name}", line: move line, pad: move pad, mapper: move mapper, motors, output_len, serial, rumble: move rumble, speeds: remap.Rumble {}, is_sent: false, is_awake: false, tries: 0 })
+    r.slots.push(Slot { id: id.clone(), name: "$id ${f.name}", line: move line, pad: move pad, mapper: move mapper, motors, output_len, serial, rumble: move rumble, speeds: remap.Rumble {}, is_sent: false, is_awake: false, tries: 0, raw: [] })
     r.send(r.slots.len() - 1)
 }
 
 /// Sends the state of one slot and notes whether the driver took it.
-priv fn Runner.send(mut r: Runner, at: u64) needs { winpad.Kernel } {
+priv fn Runner.send(mut r: Runner, at: u64) needs { winpad.Kernel, std.sys.Stdio, std.sys.Clock } {
     let serial = r.slots[at].serial
     let state = r.slots[at].mapper.state
     // A new virtual pad shows its sticks off the middle, while the driver believes they are at rest and
@@ -302,11 +330,18 @@ priv fn Runner.send(mut r: Runner, at: u64) needs { winpad.Kernel } {
     // milliseconds. Without another try a button could stay down.
     let is_sent = r.slots[at].is_awake && r.bus.submit(serial, state)
     r.slots[at].is_sent = is_sent
-    r.slots[at].tries = if is_sent { 0 } else { r.slots[at].tries + 1 }
+    let refused = r.slots[at].tries + (if is_sent { 0 } else { 1 })
+    if r.json {
+        let id = r.slots[at].id.clone()
+        if is_sent { say("{\"event\":\"sent\",\"ms\":${r.ms()},\"id\":${quoted(id)},\"refused_before\":$refused,\"xbox\":${xbox_json(state)}}") }
+        // Single refusals are normal. This many mean that nothing gets through.
+        if refused == PATIENCE { say("{\"event\":\"driver_error\",\"ms\":${r.ms()},\"id\":${quoted(id)},\"text\":\"the driver refused $refused times in a row, so Windows is not reading the virtual pad\"}") }
+    }
+    r.slots[at].tries = if is_sent { 0 } else { refused }
 }
 
 /// Sends again what the driver refused.
-priv fn Runner.send_waiting(mut r: Runner) needs { winpad.Kernel } {
+priv fn Runner.send_waiting(mut r: Runner) needs { winpad.Kernel, std.sys.Stdio, std.sys.Clock } {
     for i in 0..r.slots.len() { if !r.slots[i].is_sent { r.send(i) } }
 }
 
@@ -316,7 +351,7 @@ priv fn Runner.retry_pause(r: Runner) -> Option<u64> {
     let pause: Option<u64> = .None
     for s in r.slots {
         if !s.is_sent {
-            let mine: u64 = if s.tries < 100 { 4 } else { 500 }
+            let mine: u64 = if s.tries < PATIENCE { 4 } else { 500 }
             pause = .Some(std.num.min(pause ?? mine, mine))
         }
     }
@@ -342,7 +377,7 @@ priv fn Runner.list_events(mut r: Runner) {
 }
 
 /// Handles the event at this place in `events`. Returns whether the watched program ended.
-pub fn Runner.handle(mut r: Runner, index: u64) -> bool needs { winpad.Kernel, winpad.Hid, std.sys.Stdio } {
+pub fn Runner.handle(mut r: Runner, index: u64) -> bool needs { winpad.Kernel, winpad.Hid, std.sys.Stdio, std.sys.Clock } {
     match r.owners[index] {
         .Input { slot } => r.pass_input(slot),
         .Motors { slot } => r.pass_rumble(slot),
@@ -356,17 +391,23 @@ pub fn Runner.handle(mut r: Runner, index: u64) -> bool needs { winpad.Kernel, w
 }
 
 /// Moves one report from the physical pad to the virtual one.
-priv fn Runner.pass_input(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.Hid, std.sys.Stdio } {
+priv fn Runner.pass_input(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.Hid, std.sys.Stdio, std.sys.Clock } {
     if !r.slots[at].pad.take(mut r.report) {
         r.drop_slot(at)
         return
     }
     // Many pads repeat the same report without end. Only a change is worth a call to the driver.
-    if r.slots[at].mapper.feed(r.report) || !r.slots[at].is_sent { r.send(at) }
+    let is_new = r.slots[at].mapper.feed(r.report)
+    if is_new { r.active = now_ms() }
+    if r.json && !remap.same_bytes(r.slots[at].raw, r.report) {
+        say(report_json(r.ms(), r.slots[at].id, r.report, r.slots[at].mapper))
+        r.slots[at].raw = r.report.clone()
+    }
+    if is_new || !r.slots[at].is_sent { r.send(at) }
 }
 
 /// Moves a rumble request from the virtual pad to the physical one.
-priv fn Runner.pass_rumble(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.Hid, std.sys.Stdio } {
+priv fn Runner.pass_rumble(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.Hid, std.sys.Stdio, std.sys.Clock } {
     let held = std.mem.replace(mut r.slots[at].rumble, .None)
     let .Some(watch) = move held else { return }
     let .Some(speeds) = watch.take() else {
@@ -378,7 +419,8 @@ priv fn Runner.pass_rumble(mut r: Runner, at: u64) needs { winpad.Kernel, winpad
     // The driver also reports changes of the lights, which leave the motors as they were.
     if speeds == r.slots[at].speeds { return }
     r.slots[at].speeds = speeds
-    if r.verbose { say("rumble strong ${speeds.strong} weak ${speeds.weak}") }
+    if r.json { say("{\"event\":\"rumble\",\"ms\":${r.ms()},\"id\":${quoted(r.slots[at].id)},\"strong\":${speeds.strong},\"weak\":${speeds.weak}}") }
+    if r.verbose && !r.json { say("rumble strong ${speeds.strong} weak ${speeds.weak}") }
     r.slots[at].send_rumble(speeds)
 }
 
@@ -388,10 +430,10 @@ priv fn Slot.send_rumble(s: Slot, speeds: remap.Rumble) needs { winpad.Hid } {
     }
 }
 
-priv fn Runner.drop_slot(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.Hid, std.sys.Stdio } {
+priv fn Runner.drop_slot(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.Hid, std.sys.Stdio, std.sys.Clock } {
     let taken = try r.slots.remove(at)
     if move taken is .Ok(s) {
-        say("${s.name}: gone")
+        r.note("{\"event\":\"gone\",\"ms\":${r.ms()},\"id\":${quoted(s.id)}}", "${s.name}: gone")
         r.release(move s)
     }
     r.list_events()

@@ -3,7 +3,27 @@ namespace bloodmap
 
 /// What to do.
 @derive(Copy, Eq, Show)
-pub enum Command { Help, List, Learn, Run, Show, Stop, Profile, Tray }
+pub enum Command { Help, List, Learn, Run, Show, Stop, Profile, Tray, Record, Replay, Doctor, Wrong }
+
+/// The version that `doctor` prints.
+pub const VERSION: str = "0.2.0"
+
+/// All went well.
+pub const EXIT_OK: u8 = 0
+/// Something failed and was printed.
+pub const EXIT_FAILED: u8 = 1
+/// The command line is wrong.
+pub const EXIT_WRONG: u8 = 2
+/// No such pad is plugged in, or it cannot be opened.
+pub const EXIT_NO_PAD: u8 = 3
+/// The ViGEmBus driver does not work.
+pub const EXIT_NO_DRIVER: u8 = 4
+/// Another bloodmap is running.
+pub const EXIT_RUNNING: u8 = 5
+/// The pad has no profile, or one with a mistake.
+pub const EXIT_NO_PROFILE: u8 = 6
+/// The virtual pad works, but XInput does not show it.
+pub const EXIT_NOT_SEEN: u8 = 7
 
 /// Everything the command line can say.
 pub struct Options {
@@ -18,6 +38,18 @@ pub struct Options {
     pub wait: bool
     /// Stop after this many seconds. 0 runs on.
     pub seconds: u64
+    /// Stop after this many seconds in which nothing changed. 0 runs on.
+    pub idle: u64
+    /// Print one JSON object on each line.
+    pub json: bool
+    /// The recording for `record` and `replay`.
+    pub file: str
+    /// `learn`: take this recording in place of a pad.
+    pub from: str
+    /// `learn`: save the presses here too.
+    pub record: str
+    /// `replay`: send it to the driver.
+    pub to_driver: bool
 }
 
 /// The text for `bloodmap help`.
@@ -32,17 +64,29 @@ bloodmap: use any USB game controller as an Xbox 360 controller
   bloodmap profile 0079:0006    print the profile in use for a controller
   bloodmap stop                 stop a bloodmap that runs in the tray or elsewhere
 
-  --device 0079:0006   pick a controller by its id (learn, show)
+For scripts and agents. Nothing here waits for a key:
+
+  bloodmap doctor               check everything from the pad to the game
+  bloodmap record FILE          save what the controller sends, for 30 seconds
+  bloodmap replay FILE          print what games would get from a recording
+
+  --json               one JSON object on each line (list, show, run, replay, doctor)
+  --for N              stop after N seconds (run, show, record, learn)
+  --until-idle N       stop after N seconds without a change (run, show, record)
+  --to-driver          replay: play it on a virtual controller and read that back
+  --from FILE          learn: use a recording in place of a controller
+  --record FILE        learn: save the presses as a recording too
+
+  --device 0079:0006   pick a controller by its id (learn, show, record)
   --profiles FOLDER    where profiles are, instead of %APPDATA%\\bloodmap
   --wait               learn: keep the window open at the end
   --verbose            run: print rumble requests
-  --seconds N          run, show: stop after N seconds
 
 """
 
-/// Reads the arguments. Anything unknown asks for help.
+/// Reads the arguments. Anything unknown gives `Wrong`.
 pub fn read_options(args: Vec<str>) -> Options {
-    let o = Options { command: .Help, device: .None, folder: "", verbose: false, wait: false, seconds: 0 }
+    let o = Options { command: .Wrong, device: .None, folder: "", verbose: false, wait: false, seconds: 0, idle: 0, json: false, file: "", from: "", record: "", to_driver: false }
     if args.len() == 0 {
         // A double click.
         o.command = .Tray
@@ -55,23 +99,41 @@ pub fn read_options(args: Vec<str>) -> Options {
         else if args[0] == "stop" { .Stop }
         else if args[0] == "tray" { .Tray }
         else if args[0] == "profile" { .Profile }
-        else { .Help }
+        else if args[0] == "record" { .Record }
+        else if args[0] == "replay" { .Replay }
+        else if args[0] == "doctor" { .Doctor }
+        else if args[0] == "help" || args[0] == "--help" || args[0] == "-h" { .Help }
+        else { .Wrong }
     let i: u64 = 1
     while i < args.len() {
         let has_value = i + 1 < args.len()
         if args[i] == "--verbose" { o.verbose = true }
         else if args[i] == "--wait" { o.wait = true }
-        else if args[i] == "--profiles" && has_value {
+        else if args[i] == "--json" { o.json = true }
+        else if args[i] == "--to-driver" { o.to_driver = true }
+        else if args[i] == "--from" && has_value {
+            i += 1
+            o.from = args[i].clone()
+        } else if args[i] == "--record" && has_value {
+            i += 1
+            o.record = args[i].clone()
+        } else if args[i] == "--until-idle" && has_value {
+            i += 1
+            o.idle = std.num.parse_u64(args[i]) ?? 0
+            if o.idle == 0 || o.idle > 86400 { return o }
+        } else if args[i] == "--profiles" && has_value {
             i += 1
             o.folder = args[i].clone()
-        } else if args[i] == "--seconds" && has_value {
+        } else if (args[i] == "--for" || args[i] == "--seconds") && has_value {
             i += 1
             o.seconds = std.num.parse_u64(args[i]) ?? 0
-            if o.seconds == 0 { return o }
+            if o.seconds == 0 || o.seconds > 86400 { return o }
         } else if args[i] == "--device" && has_value {
             i += 1
             o.device = remap.parse_id(args[i])
             if o.device is .None { return o }
+        } else if (command == .Record || command == .Replay) && o.file.is_empty() && !args[i].starts_with("-") {
+            o.file = args[i].clone()
         } else if command == .Profile && o.device is .None {
             o.device = remap.parse_id(args[i])
             if o.device is .None { return o }

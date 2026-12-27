@@ -75,9 +75,10 @@ pub enum Wake {
     Messages,
 }
 
-/// Starts watching. `.None` when another bloodmap already runs in this session.
+/// Starts watching. `.None` when another bloodmap already runs on this computer, for any user: they would
+/// make two virtual pads of one real pad.
 pub fn Waiter.open(only_one: bool) -> Option<Waiter> needs { Kernel, Devices } {
-    let stop = if only_one { Kernel.create_named_event(.None, 1, 0, c"Local\\bloodmap-stop") } else { Kernel.create_event(.None, 1, 0, .None) }
+    let stop = if only_one { Kernel.create_named_event(.None, 1, 0, STOP_EVENT) } else { Kernel.create_event(.None, 1, 0, .None) }
     if stop == 0 { return .None }
     if only_one {
         if Kernel.last_error() == ERROR_ALREADY_EXISTS {
@@ -132,10 +133,22 @@ priv fn Waiter.reason(w: Waiter, got: u64) -> Wake {
     .Stop
 }
 
-/// Asks a running bloodmap to stop. False when there is none.
+/// The event that ends a running bloodmap. "Global" reaches from an SSH session to the desktop.
+priv const STOP_EVENT: std.ffi.CStr = c"Global\\bloodmap-stop"
+
+/// Whether a bloodmap runs, for any user.
+pub fn is_running() -> bool needs { Kernel } {
+    // 0x100000 is SYNCHRONIZE. An event that this user may not open is there too.
+    let event = Kernel.open_named_event(0x10_0000, 0, STOP_EVENT)
+    if event == 0 { return Kernel.last_error() == 5 }
+    let _ = Kernel.close(event)
+    true
+}
+
+/// Asks a running bloodmap to stop. False when there is none, or when it belongs to another user.
 pub fn ask_to_stop() -> bool needs { Kernel } {
     // 2 is EVENT_MODIFY_STATE.
-    let event = Kernel.open_named_event(2, 0, c"Local\\bloodmap-stop")
+    let event = Kernel.open_named_event(2, 0, STOP_EVENT)
     if event == 0 { return false }
     let _ = Kernel.set_event(event)
     let _ = Kernel.close(event)

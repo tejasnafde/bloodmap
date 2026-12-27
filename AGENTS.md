@@ -16,11 +16,13 @@ The pure tests run on any system. The Windows calls run only on Windows: CI (`.g
 | Folder | What it holds |
 |---|---|
 | `lib/remap` | Descriptors, layouts, profiles, mapping, learning, rumble bytes, driver requests. No FFI: keep it that way |
-| `lib/winpad` | `sys.blood` declares the Windows calls; `events.blood` waits; `pads.blood` finds, reads and writes pads; `bus.blood` talks to ViGEmBus |
-| `apps/bloodmap` | The program |
+| `lib/winpad` | `sys.blood` declares the Windows calls; `events.blood` waits; `pads.blood` finds, reads and writes pads; `bus.blood` talks to ViGEmBus; `desktop.blood` has the tray icon, its menu, the registry and starting programs |
+| `apps/bloodmap` | The program. `run.blood` holds the pads for both `run` and the tray, `tray.blood` is the tray loop, `model.blood` decides what the tray shows |
 | `apps/fakepad` | A CI tool: plugs in a virtual DualShock 4 and checks what comes out through XInput |
 
-One thread does everything. It sleeps in `Waiter.wait` until a report, a rumble request, a device change or a stop arrives.
+`tools/build.ps1` builds with the manifest. `tools/test-tray.ps1` tests the tray in CI; it writes to the real "Start with Windows" value.
+
+One thread does everything. It sleeps in `Waiter.wait` or `Waiter.wait_with_window` until a report, a rumble request, a device change or a stop arrives.
 
 ## Rules
 

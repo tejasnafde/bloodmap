@@ -1,0 +1,76 @@
+/// The course of `bloodmap learn`: when a question comes up, when it is skipped, and what is said. It is
+/// told the time instead of asking for it, so a recording plays through it exactly like a live pad.
+namespace remap
+
+/// How long the pad must lie still at the start.
+pub const SETTLE_MS: u64 = 2000
+/// How long a question waits before it is skipped.
+pub const SKIP_MS: u64 = 10000
+
+/// A course and how far it is.
+pub struct Lesson {
+    pub learner: Learner
+    /// What to tell the person. The caller prints and clears it.
+    pub lines: Vec<str>
+    /// How many controls were learned.
+    pub count: u64
+    priv layout: Layout
+    priv now: Input
+    priv last: Vec<u8>
+    /// When the question came up, or `.None` while the pad settles.
+    priv asked: Option<u64>
+}
+
+/// Starts at time 0.
+pub fn Lesson.new(move profile: Profile, move layout: Layout) -> Lesson {
+    // Some pads report only changes. Without any report the middle is assumed.
+    let now = Input.rest()
+    Lesson { learner: Learner.new(move profile, layout.clone(), now), lines: [], count: 0, layout, now, last: [], asked: .None }
+}
+
+/// When something happens without a report. `.None` when all questions are done.
+pub fn Lesson.due(l: Lesson) -> Option<u64> {
+    let .Some(at) = l.asked else { return .Some(SETTLE_MS) }
+    if l.learner.question() is .None { return .None }
+    .Some(at + SKIP_MS)
+}
+
+/// Lets time pass until `at`.
+pub fn Lesson.advance(mut l: Lesson, at: u64) {
+    while l.due() is .Some(due) {
+        if at < due { return }
+        if l.asked is .None { l.learner.start(l.now) } else {
+            l.learner.skip()
+            l.lines.push("  skipped")
+        }
+        l.ask(due)
+    }
+}
+
+priv fn Lesson.ask(mut l: Lesson, at: u64) {
+    l.asked = .Some(at)
+    if l.learner.question() is .Some(q) { l.lines.push("> ${q.ask}") }
+}
+
+/// Takes a report that arrived at `at`.
+pub fn Lesson.report(mut l: Lesson, at: u64, bytes: [u8]) {
+    l.advance(at)
+    // A recording leaves repeated reports out, so they must not matter here either.
+    if same_bytes(l.last, bytes) { return }
+    l.last.clear()
+    for b in bytes { l.last.push(b) }
+    l.layout.read(bytes, mut l.now)
+    if l.asked is .None { return }
+    match l.learner.observe(l.now) {
+        .Learned { source, .. } => {
+            l.lines.push("  ${source.text()}")
+            l.count += 1
+            l.ask(at)
+        }
+        .Taken { target } => l.lines.push("  that is already ${target.key()}, try again"),
+        .Waiting => {}
+    }
+}
+
+/// Skips every question that is left.
+pub fn Lesson.finish(mut l: Lesson) { while l.learner.question() is .Some(_) { l.learner.skip() } }

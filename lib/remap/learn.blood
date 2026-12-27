@@ -63,6 +63,9 @@ pub fn Learner.new(move profile: Profile, move layout: Layout, rest: Input) -> L
     Learner { profile, layout, rest, at: 0, found: .None, score: 0.0 }
 }
 
+/// Sets what the pad reads while nobody touches it.
+pub fn Learner.start(mut l: Learner, rest: Input) { l.rest = rest }
+
 /// The question that is up, or `.None` when all are done.
 pub fn Learner.question(l: Learner) -> Option<Question> { question(l.at) }
 

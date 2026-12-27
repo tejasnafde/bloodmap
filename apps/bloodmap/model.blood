@@ -22,7 +22,7 @@ pub const DO_QUIT: u32 = 4
 pub const DO_LEARN: u32 = 100
 
 priv fn is_working(s: TrayState) -> bool {
-    if s.is_paused { return false }
+    if s.is_paused || s.is_learning { return false }
     for p in s.pads { if !p.profile.is_empty() { return true } }
     false
 }
@@ -37,6 +37,7 @@ priv fn pad_name(p: PadLine) -> str { if p.name.is_empty() { remap.id_text(p.ven
 /// The text over the icon.
 pub fn tooltip(s: TrayState) -> str {
     if s.is_paused { return "bloodmap: paused" }
+    if s.is_learning { return "bloodmap: learning" }
     if s.pads.len() == 0 { return "bloodmap: no pad" }
     let working = [pad_name(p) for p in s.pads if !p.profile.is_empty()]
     if working.len() == 0 { return "bloodmap: ${pad_name(s.pads[0])} needs a profile" }
@@ -48,7 +49,7 @@ pub fn menu_items(s: TrayState) -> Vec<winpad.MenuItem> {
     let items: Vec<winpad.MenuItem> = []
     if s.pads.len() == 0 { items.push(winpad.MenuItem { id: 0, text: "No pad is plugged in" }) }
     for p in s.pads {
-        let what = if s.is_paused { "paused" } else if p.profile.is_empty() { "no profile in use" }
+        let what = if s.is_paused { "paused" } else if s.is_learning { "waits for the learn window" } else if p.profile.is_empty() { "no profile in use" }
             else if p.profile == BUILT_IN { "built in profile" } else { "your profile" }
         items.push(winpad.MenuItem { id: 0, text: "${pad_name(p)}: $what" })
     }

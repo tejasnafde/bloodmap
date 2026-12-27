@@ -1,0 +1,51 @@
+/// The lines `--json` prints: one object on each line, always with an "event".
+namespace bloodmap
+
+/// Text in quotes. Names and paths are the only text from outside.
+pub fn quoted(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34 || b == 92 {
+            out.push_byte(92)
+            out.push_byte(b)
+        } else if b < 32 { out.push(" ") } else { out.push_byte(b) }
+    }
+    out.push("\"")
+    out
+}
+
+/// Text in quotes, or null for "".
+pub fn maybe(s: str) -> str { if s.is_empty() { "null" } else { quoted(s) } }
+
+/// A list of things that are JSON already.
+pub fn list_of(parts: Vec<str>) -> str { "[${std.text.join(parts, ",")}]" }
+
+/// The Xbox side. Sticks go from -32767 to 32767 and triggers from 0 to 255, as games read them.
+pub fn xbox_json(s: remap.XboxState) -> str {
+    let held = [quoted(t.key()) for t in remap.TARGETS if t.bit() != 0 && s.buttons & t.bit() != 0]
+    "{\"buttons\":${list_of(held)},\"lt\":${s.left_trigger},\"rt\":${s.right_trigger},\"left_x\":${s.left_x},\"left_y\":${s.left_y},\"right_x\":${s.right_x},\"right_y\":${s.right_y}}"
+}
+
+/// The physical side. Axes go from -1 to 1.
+pub fn pad_json(l: remap.Layout, now: remap.Input) -> str {
+    let axes: Vec<str> = []
+    for i in 0..l.axes.len() { axes.push("${quoted(l.axis_label(i))}:${signed(now.axes[i]).replace("+", "")}") }
+    let hat = [quoted(remap.hat_name(d)) for d in [1u8, 2, 4, 8] if now.hat & d != 0]
+    let held: Vec<str> = []
+    for n in 1..=64u64 { if now.buttons >> (n - 1) & 1 == 1 { held.push("$n") } }
+    "{\"axes\":{${std.text.join(axes, ",")}},\"hat\":${list_of(hat)},\"buttons\":${list_of(held)}}"
+}
+
+/// A report that arrived, what it means, and what a game would get.
+pub fn report_json(ms: u64, id: str, raw: [u8], m: remap.Mapper) -> str {
+    "{\"event\":\"report\",\"ms\":$ms,\"id\":${quoted(id)},\"raw\":${quoted(hex_line(raw))},\"pad\":${pad_json(m.layout, m.input)},\"xbox\":${xbox_json(m.state)}}"
+}
+
+/// Something that went wrong.
+pub fn problem_json(ms: u64, id: str, text: str) -> str {
+    "{\"event\":\"problem\",\"ms\":$ms,\"id\":${maybe(id)},\"text\":${quoted(text)}}"
+}
+
+/// The last line of every command.
+pub fn end_json(ms: u64, reason: str, exit: u8) -> str { "{\"event\":\"end\",\"ms\":$ms,\"reason\":${quoted(reason)},\"exit\":$exit}" }

@@ -1,0 +1,70 @@
+namespace remap
+
+priv fn small_layout() -> Layout {
+    let l = Layout.new()
+    l.input_len = 4
+    l.add(Field { bit: 8, size: 8, max: 255, usage: 0x0001_0030 })
+    l.add(Field { bit: 16, size: 8, min: -127, max: 127, usage: 0x0001_0031 })
+    for i in 0..4u32 { l.add(Field { bit: 24 + i, usage: 0x0009_0001 + i }) }
+    l.sort()
+    l
+}
+
+test "a recording survives being written and read" {
+    let r = Recording.new(0x79, 6, "USB Joystick", small_layout())
+    r.add(0, [0, 128, 0, 0])
+    r.add(8, [0, 128, 0, 0])
+    r.add(16, [0, 255, 129, 1])
+    r.add(500, [0, 255, 129, 1])
+    assert r.reports.len() == 2 && r.end == 500
+    let back = parse_recording(r.text())?
+    assert back.text() == r.text()
+    assert back.vendor == 0x79 && back.product == 6 && back.name == "USB Joystick" && back.end == 500
+    assert back.layout.axes == r.layout.axes && back.layout.buttons == r.layout.buttons
+    assert back.reports[1].at == 16 && back.reports[1].bytes[2] == 129
+}
+
+test "a damaged recording is an error with its line" {
+    assert parse_recording("") is .Err(_) && parse_recording("hello\n") is .Err(_)
+    let head = "bloodmap recording 1\ndevice 0079:0006\n"
+    assert parse_recording("${head}end 5\n") is .Ok(_)
+    for bad in ["", "report 5\nend 9\n", "report x 00\nend 9\n", "report 5 100\nend 9\n", "report 5 00\nreport 4 00\nend 9\n",
+                "report 5 00\nend 4\n", "control 0 8 33 0 1 00090001\nend 1\n", "control 0 8\nend 1\n", "wat 1\nend 1\n", "end 1\nend 2\n"] {
+        assert parse_recording("$head$bad") is .Err(_)
+    }
+}
+
+/// Plays reports through a lesson and returns what was learned.
+priv fn course(reports: Vec<Timed>) -> Lesson {
+    let l = Lesson.new(Profile.new(0x79, 6, "Test"), small_layout())
+    for t in reports { l.report(t.at, t.bytes) }
+    l
+}
+
+test "a lesson settles, learns, skips after ten seconds and refuses a control twice" {
+    let l = course([
+        Timed { at: 100, bytes: [0, 128, 0, 0] }, Timed { at: 2500, bytes: [0, 128, 0, 1] }, Timed { at: 2600, bytes: [0, 128, 0, 0] },
+        // B is asked now. A again does not count.
+        Timed { at: 3000, bytes: [0, 128, 0, 1] }, Timed { at: 3100, bytes: [0, 128, 0, 0] },
+        // B ends at 12600, so this is X.
+        Timed { at: 13000, bytes: [0, 128, 0, 4] }, Timed { at: 13100, bytes: [0, 128, 0, 0] },
+    ])
+    assert l.count == 2
+    assert l.learner.profile.source(.A) == .Some(.Button { number: 1 })
+    assert l.learner.profile.source(.B) is .None
+    assert l.learner.profile.source(.X) == .Some(.Button { number: 3 })
+    let said = std.text.join(l.lines, "\n")
+    assert said.contains("already a, try again") && said.contains("skipped")
+    assert l.due() == .Some(23100)
+    l.advance(10000000)
+    assert l.due() is .None
+}
+
+test "repeated reports make no difference to a lesson" {
+    let once = course([Timed { at: 100, bytes: [0, 128, 0, 0] }, Timed { at: 2500, bytes: [0, 128, 0, 1] }, Timed { at: 12700, bytes: [0, 128, 0, 0] }])
+    let often = course([
+        Timed { at: 100, bytes: [0, 128, 0, 0] }, Timed { at: 2500, bytes: [0, 128, 0, 1] }, Timed { at: 9000, bytes: [0, 128, 0, 1] },
+        Timed { at: 12500, bytes: [0, 128, 0, 1] }, Timed { at: 12700, bytes: [0, 128, 0, 0] },
+    ])
+    assert once.learner.profile.text() == often.learner.profile.text() && once.count == often.count
+}

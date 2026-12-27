@@ -1,0 +1,244 @@
+/// Commands that need nobody at the pad: `record`, `replay` and `learn --from`.
+namespace bloodmap
+
+/// When a command ends by itself.
+@derive(Copy)
+pub struct Limit { end: Option<u64>, idle: u64, last: u64 }
+
+/// Starts counting at `now`.
+pub fn Limit.new(o: Options, now: u64) -> Limit {
+    Limit { end: if o.seconds > 0 { .Some(now + o.seconds * 1000) } else { .None }, idle: o.idle * 1000, last: now }
+}
+
+/// Notes that the pad did something.
+pub fn Limit.touch(mut l: Limit, now: u64) { l.last = now }
+
+/// When to look again, or `.None` without a limit.
+pub fn Limit.due(l: Limit) -> Option<u64> {
+    if l.idle == 0 { return l.end }
+    let quiet = l.last + l.idle
+    .Some(std.num.min(l.end ?? quiet, quiet))
+}
+
+/// Why it is over: "time", "idle", or "" while it is not.
+pub fn Limit.reason(l: Limit, now: u64) -> str {
+    if l.end is .Some(end) && now >= end { return "time" }
+    if l.idle > 0 && now >= l.last + l.idle { "idle" } else { "" }
+}
+
+/// How long to sleep for that.
+pub fn sleep_for(due: Option<u64>, now: u64) -> Option<u32> {
+    if due is .Some(at) { .Some(std.num.min(at - std.num.min(at, now), 60000).to_u32()) } else { .None }
+}
+
+/// `bloodmap record FILE`.
+pub fn record_pad(o: Options) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let picked = pick(o)
+    let .Some(both) = move picked else { return EXIT_NO_PAD }
+    let (f, opened) = move both
+    let winpad.Opened { pad, layout } = move opened
+    let .Some(waiter) = winpad.Waiter.open(false) else {
+        pad.close()
+        return EXIT_FAILED
+    }
+    pad.keep_more()
+    let r = remap.Recording.new(f.vendor, f.product, f.name.clone(), move layout)
+    let start = now_ms()
+    let limit = Limit.new(o, start)
+    say("Recording ${remap.id_text(f.vendor, f.product)} ${f.name} for at most ${o.seconds} seconds")
+    let report: Vec<u8> = []
+    while limit.reason(now_ms()).is_empty() {
+        let wake = waiter.wait([pad.event()], sleep_for(limit.due(), now_ms()))
+        if wake == .Stop { break }
+        if !(wake is .Ready { .. }) { continue }
+        if !pad.take(mut report) {
+            say("The controller is gone")
+            break
+        }
+        let before = r.reports.len()
+        r.add(now_ms() - start, report)
+        if r.reports.len() != before { limit.touch(now_ms()) }
+    }
+    r.end = std.num.max(r.end, now_ms() - start)
+    waiter.close()
+    pad.close()
+    if !save_text(o.file, r.text()) { return EXIT_FAILED }
+    say("Saved ${o.file}: ${r.reports.len()} different reports in ${r.end} ms")
+    if r.reports.len() == 0 { std.sys.Stdio.eprintln("The pad sent nothing. Some pads report only when a control moves") }
+    EXIT_OK
+}
+
+/// Writes a file and says so when that fails.
+pub fn save_text(path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let saved = try {
+        std.sys.write_text(path, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !saved { std.sys.Stdio.eprintln("$path cannot be written") }
+    saved
+}
+
+/// Reads a recording, or says why not.
+priv fn load_recording(path: str) -> Option<remap.Recording> needs { std.sys.Fs, std.sys.Stdio } {
+    let loaded: Result<remap.Recording, str> = try {
+        .Ok(remap.parse_recording(std.sys.Fs.read_text(path)?)?)
+    } catch {
+        remap.BadRecording { line, why } => .Err("$path, line $line: $why"),
+        std.sys.IoError { .. } => .Err("$path cannot be read"),
+        std.Malformed { .. } => .Err("$path is not text"),
+    }
+    match move loaded {
+        .Ok(r) => .Some(move r),
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            .None
+        }
+    }
+}
+
+/// The profile for a recording, or why there is none.
+priv fn mapper_for(r: remap.Recording, folder: str) -> Option<remap.Mapper> needs { std.sys.Fs, std.sys.Stdio } {
+    match move load_profile(folder, r.vendor, r.product) {
+        .Ok(.Some(l)) => return .Some(remap.Mapper.new(r.layout.clone(), l.profile)),
+        .Ok(.None) => std.sys.Stdio.eprintln("There is no profile for ${remap.id_text(r.vendor, r.product)}"),
+        .Err(why) => std.sys.Stdio.eprintln(why),
+    }
+    .None
+}
+
+/// `bloodmap replay FILE`: prints what games would get. Works on every system.
+pub fn replay(o: Options, folder: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let recording = load_recording(o.file)
+    let .Some(r) = move recording else { return EXIT_FAILED }
+    let made = mapper_for(r, folder)
+    let .Some(mapper) = move made else { return EXIT_NO_PROFILE }
+    let id = remap.id_text(r.vendor, r.product)
+    let shown = ""
+    for t in r.reports {
+        let _ = mapper.feed(t.bytes)
+        if o.json { say(report_json(t.at, id, t.bytes, mapper)) } else {
+            let line = xbox_line(mapper.state)
+            if line != shown { say("${t.at} ms  $line") }
+            shown = line
+        }
+    }
+    if o.json { say(end_json(r.end, "done", EXIT_OK)) }
+    EXIT_OK
+}
+
+/// `bloodmap replay FILE --to-driver`: plays it on a virtual pad at its own speed and reads it back
+/// through XInput.
+pub fn replay_to_driver(o: Options, folder: str) -> u8 needs { winpad.Kernel, winpad.Devices, winpad.Xinput, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let recording = load_recording(o.file)
+    let .Some(r) = move recording else { return EXIT_FAILED }
+    let made = mapper_for(r, folder)
+    let .Some(mapper) = move made else { return EXIT_NO_PROFILE }
+    let bus = match winpad.Bus.open() {
+        .Ok(b) => b,
+        .Err(problem) => {
+            std.sys.Stdio.eprintln(bus_text(problem))
+            return EXIT_NO_DRIVER
+        }
+    }
+    let .Some(serial) = bus.plug(.Xbox360) else {
+        std.sys.Stdio.eprintln("The driver did not create a virtual controller")
+        bus.close()
+        return EXIT_NO_DRIVER
+    }
+    let slot = wait_for_slot(bus, serial)
+    // See `Runner.send` for why a new pad needs a small movement first.
+    let _ = send_until(bus, serial, remap.XboxState { left_x: 1 })
+    let _ = send_until(bus, serial, remap.XboxState {})
+    let start = now_ms()
+    let missed: u64 = 0
+    let sent: u64 = 0
+    for t in r.reports {
+        if !mapper.feed(t.bytes) { continue }
+        let now = now_ms() - start
+        if now < t.at { nap(t.at - now) }
+        let tries = send_until(bus, serial, mapper.state)
+        let seen = false
+        if slot is .Some(s) && tries is .Some(_) {
+            for _ in 0..50 {
+                if winpad.game_view(s) == .Some(mapper.state) {
+                    seen = true
+                    break
+                }
+                nap(1)
+            }
+        }
+        sent += 1
+        if !seen { missed += 1 }
+        if o.json {
+            say("{\"event\":\"sent\",\"ms\":${t.at},\"accepted\":${tries is .Some(_)},\"seen\":$seen,\"xbox\":${xbox_json(mapper.state)}}")
+        } else { say("${t.at} ms  ${if seen { "seen" } else { "NOT seen" }}  ${xbox_line(mapper.state)}") }
+    }
+    bus.close()
+    let exit = if missed > 0 || slot is .None { EXIT_NOT_SEEN } else { EXIT_OK }
+    if o.json { say(end_json(r.end, "done", exit)) }
+    else { say("$sent states sent, $missed not seen by games${if slot is .None { ". Windows gave the virtual pad no XInput slot" } else { "" }}") }
+    exit
+}
+
+priv fn nap(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+/// The XInput slot of a new virtual pad, once a game can read it. Gives up after six seconds.
+pub fn wait_for_slot(bus: winpad.Bus, serial: u32) -> Option<u32> needs { winpad.Kernel, winpad.Xinput, std.sys.Clock } {
+    for _ in 0..60 {
+        if bus.slot(serial) is .Some(s) && winpad.game_view(s) is .Some(_) { return .Some(s) }
+        nap(100)
+    }
+    .None
+}
+
+/// Sends a state until the driver takes it, for up to 200 ms. Returns how many times it refused.
+priv fn send_until(bus: winpad.Bus, serial: u32, s: remap.XboxState) -> Option<u64> needs { winpad.Kernel, std.sys.Clock } {
+    for tries in 0..50u64 {
+        if bus.submit(serial, s) { return .Some(tries) }
+        nap(4)
+    }
+    .None
+}
+
+/// `bloodmap learn --from FILE`: a recording in place of the pad and the person.
+pub fn learn_from(o: Options, folder: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let recording = load_recording(o.from)
+    let .Some(r) = move recording else { return EXIT_FAILED }
+    let lesson = remap.Lesson.new(new_profile(r.vendor, r.product, r.name, r.layout), r.layout.clone())
+    for t in r.reports {
+        lesson.report(t.at, t.bytes)
+        say_lines(mut lesson)
+    }
+    lesson.advance(r.end)
+    say_lines(mut lesson)
+    save_lesson(move lesson, folder)
+}
+
+/// Prints what the lesson has to say.
+pub fn say_lines(mut l: remap.Lesson) needs { std.sys.Stdio } {
+    for line in l.lines { say(line) }
+    l.lines.clear()
+}
+
+/// An empty profile for learning. The rumble commands are kept when they are known for this pad.
+pub fn new_profile(vendor: u16, product: u16, name: str, layout: remap.Layout) -> remap.Profile {
+    let p = remap.Profile.new(vendor, product, if name.is_empty() { "Unnamed pad" } else { name.clone() })
+    p.verified = true
+    if remap.built_in(vendor, product) is .Some(known) && layout.output_len >= 8 { p.motors = known.motors }
+    p
+}
+
+/// Writes what was learned.
+pub fn save_lesson(move l: remap.Lesson, folder: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if l.count == 0 {
+        std.sys.Stdio.eprintln("Nothing was pressed, so nothing was saved")
+        return EXIT_FAILED
+    }
+    // Questions that were never answered keep no control.
+    l.finish()
+    let path = profile_path(folder, l.learner.profile.vendor, l.learner.profile.product)
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    if !save_text(path, l.learner.profile.text()) { return EXIT_FAILED }
+    say("Saved $path with ${l.count} controls")
+    EXIT_OK
+}

@@ -66,7 +66,11 @@ jobs:
         run: |
           out\bloodmap.exe list
           if ($LASTEXITCODE) { exit 1 }
+          out\bloodmap.exe doctor --json
+          if ($LASTEXITCODE -ne 4) { "expected exit code 4, no driver, and got $LASTEXITCODE"; exit 1 }
           out\bloodmap.exe profile 0079:0006
+          if ($LASTEXITCODE) { exit 1 }
+          tools\check-recordings.ps1
           exit $LASTEXITCODE
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -128,22 +132,8 @@ jobs:
           if (-not (Select-String -Quiet 'rumble strong 200 weak 100' run.log)) { 'FAIL  no rumble request arrived'; $failed = 1 }
           exit $failed
 
-      - name: Learn a fake pad and show it
-        run: |
-          $pad = Start-Process out\fakepad.exe -ArgumentList 'teach' -PassThru -NoNewWindow
-          Start-Sleep 3
-          out\bloodmap.exe learn --profiles learned
-          if ($LASTEXITCODE) { 'FAIL  learn'; exit 1 }
-          $pad.WaitForExit()
-          $lines = { param($file) Get-Content $file | Where-Object { $_ -match '^(a|b|x|y|lb|rb|lt|rt|back|start|ls|rs|guide|dpad_\w+|(left|right)_[xy]) = ' } | Sort-Object }
-          $difference = Compare-Object (& $lines 'apps\fakepad\profiles\054C-05C4.profile') (& $lines 'learned\054C-05C4.profile')
-          if ($difference) { 'FAIL  the learned profile differs'; $difference; exit 1 }
-          'ok    the learned profile maps every control as expected'
-          $pad = Start-Process out\fakepad.exe -ArgumentList 'play', '10' -PassThru -NoNewWindow
-          Start-Sleep 3
-          out\bloodmap.exe show --profiles learned --seconds 1 | Select-Object -First 12
-          $pad.WaitForExit()
-          exit 0
+      - name: Test the commands for scripts
+        run: tools\test-headless.ps1 -GamesSeePads:('${{ matrix.os }}' -eq 'windows-11-arm')
 
       - name: Test the tray
         run: tools\test-tray.ps1
@@ -151,8 +141,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: tray-${{ matrix.os }}
-          path: tray*.png
+          name: checks-${{ matrix.os }}
+          path: |
+            tray*.png
+            *.rec
           retention-days: 7
 
       - name: Measure memory and processor time

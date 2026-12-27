@@ -72,7 +72,8 @@ Start-Sleep 1
 $learn = Get-Process bloodmap | Where-Object Id -ne $tray.Id
 if ($learn) { "consoles of the learn window: $(Consoles-Of $learn.Id)" }
 Save-Screen 'tray-learn.png'
-Check 'the learned profile is saved' (Wait-For { Test-Path "$folder\054C-05C4.profile" } 120)
+Check 'the learned profile is saved' (Wait-For { Test-Path "$folder\054C-05C4.profile" } 60)
+Save-Screen 'tray-learned.png'
 $pad.WaitForExit()
 Check 'the learn window waits for Enter' ((Count-Copies) -eq 2)
 if ($learn) { $learn.Kill() }

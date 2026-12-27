@@ -46,6 +46,7 @@ pub extern service Hid {
     priv fn free_preparsed(data: Addr) -> u8 = "HidD_FreePreparsedData";
     priv fn product(device: u64, @ptr mut text: [u16], bytes: u32) -> u8 = "HidD_GetProductString";
     priv fn set_output(device: u64, @ptr report: [u8], bytes: u32) -> u8 = "HidD_SetOutputReport";
+    priv fn set_buffers(device: u64, count: u32) -> u8 = "HidD_SetNumInputBuffers";
     priv fn caps(data: Addr, @ptr mut caps: [u8]) -> i32 = "HidP_GetCaps";
     priv fn button_caps(kind: i32, @ptr mut caps: [u8], mut count: u16, data: Addr) -> i32 = "HidP_GetButtonCaps";
     priv fn value_caps(kind: i32, @ptr mut caps: [u8], mut count: u16, data: Addr) -> i32 = "HidP_GetValueCaps";
@@ -59,6 +60,8 @@ pub extern service Devices {
     priv fn list(class: Guid, device: Option<Addr>, @ptr mut paths: [u16], units: u32, flags: u32) -> u32 = "CM_Get_Device_Interface_ListW";
     priv fn watch(@ptr filter: [u8], context: u64, callback: std.ffi.CFn<fn(u64, u64, u32, u64, u32) -> u32>, mut watcher: u64) -> u32 = "CM_Register_Notification";
     priv fn unwatch(watcher: u64) -> u32 = "CM_Unregister_Notification";
+    priv fn find_node(mut node: u32, @ptr id: [u16], flags: u32) -> u32 = "CM_Locate_DevNodeW";
+    priv fn property(node: u32, key: PropertyKey, mut kind: u32, @ptr mut value: [u16], mut bytes: u32, flags: u32) -> u32 = "CM_Get_DevNode_PropertyW";
     @c_symbol("bloodmap_on_device") priv fn device_handler() -> std.ffi.CFn<fn(u64, u64, u32, u64, u32) -> u32>;
 }
 
@@ -110,6 +113,8 @@ pub extern service Programs {
     priv fn create(@ptr app: [u16], @ptr mut line: [u16], a: Option<Addr>, b: Option<Addr>, inherit: i32, flags: u32, environment: Option<Addr>, folder: Option<Addr>, @ptr startup: [u64], mut made: Started) -> i32 = "CreateProcessW";
     priv fn own_path(module: u64, @ptr mut path: [u16], units: u32) -> u32 = "GetModuleFileNameW";
     priv fn full_path(@ptr path: [u16], units: u32, @ptr mut full: [u16], name: Option<Addr>) -> u32 = "GetFullPathNameW";
+    priv fn own_id() -> u32 = "GetCurrentProcessId";
+    priv fn session_of(process: u32, mut session: u32) -> i32 = "ProcessIdToSessionId";
     priv fn console() -> u32 = "GetConsoleCP";
     priv fn new_console() -> i32 = "AllocConsole";
 }

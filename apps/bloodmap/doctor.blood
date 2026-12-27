@@ -1,0 +1,126 @@
+/// `bloodmap doctor`: checks every step from the pad to the game and ends with a verdict.
+namespace bloodmap
+
+/// Runs all checks. The exit status is the verdict.
+pub fn doctor(o: Options, folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, winpad.Xinput, winpad.Programs, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let is_running = winpad.is_running()
+    let session = winpad.session()
+    fact(o, "{\"event\":\"program\",\"version\":${quoted(VERSION)},\"session\":$session,\"has_desktop\":${session != 0},\"running\":$is_running,\"profiles\":${quoted(folder)}}",
+        "bloodmap $VERSION, session $session${if session == 0 { " (no desktop, so no tray here)" } else { "" }}, ${if is_running { "another bloodmap is running" } else { "not running otherwise" }}")
+
+    let opened = winpad.Bus.open()
+    let version = winpad.driver_version()
+    let trouble = match opened { .Ok(_) => "", .Err(problem) => bus_text(problem) }
+    fact(o, "{\"event\":\"driver\",\"name\":\"ViGEmBus\",\"ok\":${trouble.is_empty()},\"version\":${maybe(version)},\"problem\":${maybe(trouble)}}",
+        if trouble.is_empty() { "ViGEmBus works, version ${if version.is_empty() { "unknown" } else { version.clone() }}" } else { trouble.clone() })
+
+    let has_hidhide = winpad.has_hidhide()
+    let pads: u64 = 0
+    let usable: u64 = 0
+    for f in winpad.find_pads() {
+        // A bloodmap that runs has its virtual pad in this list too.
+        if !f.is_xbox { pads += 1 }
+        if check_pad(o, f, folder, has_hidhide) && !f.is_xbox { usable += 1 }
+    }
+
+    let reaches = is_running
+    if move opened is .Ok(bus) {
+        let before = winpad.game_slots()
+        let slot: Option<u32> = .None
+        // While another bloodmap runs, its own virtual pad is the proof. One more could disturb a game.
+        if !is_running {
+            if bus.plug(.Xbox360) is .Some(serial) {
+                slot = wait_for_slot(bus, serial)
+                bus.unplug(serial)
+            }
+            reaches = slot is .Some(_)
+        } else { reaches = before.len() > 0 || usable == 0 }
+        let where_to = if slot is .Some(s) { "$s" } else { "null" }
+        fact(o, "{\"event\":\"xinput\",\"slots_in_use\":${list_of(["$s" for s in before])},\"tested\":${!is_running},\"virtual_pad_slot\":$where_to}",
+            if is_running { "XInput slots in use: ${list_of(["$s" for s in before])}. No test pad was made, because bloodmap runs" }
+            else if slot is .Some(s) { "a test pad appeared to games in XInput slot $s" } else { "a test pad did NOT appear in XInput" })
+        bus.close()
+    }
+
+    let (exit, text) = verdict(trouble.is_empty(), reaches, pads, usable)
+    fact(o, "{\"event\":\"verdict\",\"ok\":${exit == EXIT_OK},\"exit\":$exit,\"text\":${quoted(text)}}", "verdict: $text")
+    exit
+}
+
+/// Prints a finding in the form that was asked for.
+priv fn fact(o: Options, json: str, text: str) needs { std.sys.Stdio } { say(if o.json { json } else { text }) }
+
+/// The verdict: the first step that fails, from the driver to the profile.
+pub fn verdict(has_driver: bool, reaches: bool, pads: u64, usable: u64) -> (u8, str) {
+    if !has_driver { return (EXIT_NO_DRIVER, "no virtual pads are possible: the ViGEmBus driver does not work") }
+    if !reaches { return (EXIT_NOT_SEEN, "virtual pads do not reach games: Windows gives them no XInput slot") }
+    if pads == 0 { return (EXIT_NO_PAD, "all is ready, but no pad is plugged in") }
+    if usable == 0 { return (EXIT_NO_PROFILE, "a pad is plugged in, but none can be used: it has no working profile or cannot be opened") }
+    (EXIT_OK, "ready: ${if usable == 1 { "a pad" } else { "$usable pads" }} can be used as an Xbox controller")
+}
+
+/// Checks one pad. Returns whether bloodmap can use it.
+priv fn check_pad(o: Options, f: winpad.Found, folder: str, has_hidhide: bool) -> bool needs { winpad.Kernel, winpad.Hid, winpad.Devices, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let id = remap.id_text(f.vendor, f.product)
+    let profile = ""
+    let is_verified = false
+    let why = "there is no file for it, and none is built in"
+    if f.is_xbox { why = "it is an Xbox controller already" } else {
+        match move load_profile(folder, f.vendor, f.product) {
+            .Ok(.Some(l)) => {
+                profile = l.from.clone()
+                is_verified = l.profile.verified
+                why = if profile == BUILT_IN { "there is no file for it, so the built in one is used" } else { "its file is in the profile folder" }
+            }
+            .Ok(.None) => {}
+            .Err(problem) => { why = move problem }
+        }
+    }
+    let opened = winpad.open_pad(f)
+    let opens = false
+    let first = ""
+    let controls = "null"
+    let summary = "cannot be opened"
+    if move opened is .Some(p) {
+        opens = true
+        let winpad.Opened { pad, layout } = move p
+        first = first_report(mut pad)
+        controls = layout_json(layout)
+        summary = "${layout.buttons.len()} buttons, ${layout.axes.len()} axes, ${layout.hats.len()} hats"
+        pad.close()
+    }
+    // Windows shares every pad, so games see it as well, unless HidHide is told to hide it.
+    let visible = if has_hidhide { "unless HidHide hides it" } else { "yes" }
+    fact(o, "{\"event\":\"device\",\"id\":${quoted(id)},\"name\":${quoted(f.name)},\"xbox\":${f.is_xbox},\"opens\":$opens,\"profile\":${maybe(profile)},\"verified\":$is_verified,\"why\":${quoted(why)},\"first_report\":${maybe(first)},\"visible_to_games\":${quoted(visible)},\"controls\":$controls}",
+        "$id ${f.name}: $summary; profile: ${if profile.is_empty() { "none" } else { profile.clone() }}${if is_verified || profile.is_empty() { "" } else { ", not verified" }} ($why); first report: ${if first.is_empty() { "none in a second" } else { first.clone() }}; also visible to games: $visible")
+    opens && !profile.is_empty()
+}
+
+/// The first report within a second, or "". Some pads report only when a control moves.
+priv fn first_report(mut pad: winpad.HidPad) -> str needs { winpad.Kernel, winpad.Devices } {
+    let .Some(waiter) = winpad.Waiter.open(false) else { return "" }
+    let report: Vec<u8> = []
+    let text = ""
+    // Another device that comes or goes would end the wait early, so try twice.
+    for _ in 0..2 {
+        if waiter.wait([pad.event()], .Some(500)) is .Ready { .. } {
+            if pad.take(mut report) { text = hex_line(report) }
+            break
+        }
+    }
+    waiter.close()
+    text
+}
+
+/// Every control with its place in the report.
+priv fn layout_json(l: remap.Layout) -> str {
+    let fields: Vec<str> = []
+    for f in l.buttons { fields.push(field_json("button ${f.usage & 0xFFFF}", f)) }
+    for i in 0..l.axes.len() { fields.push(field_json("axis ${l.axis_label(i)}", l.axes[i])) }
+    for f in l.hats { fields.push(field_json("hat", f)) }
+    "{\"input_bytes\":${l.input_len},\"output_bytes\":${l.output_len},\"fields\":${list_of(fields)}}"
+}
+
+priv fn field_json(name: str, f: remap.Field) -> str {
+    "{\"name\":${quoted(name)},\"report_id\":${f.report_id},\"bit\":${f.bit},\"size\":${f.size},\"min\":${f.min},\"max\":${f.max}}"
+}

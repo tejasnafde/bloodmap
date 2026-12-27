@@ -1,0 +1,36 @@
+/// XInput: what games see.
+namespace winpad
+
+/// `XINPUT_STATE`.
+@repr(C)
+@derive(Copy)
+priv struct GameState { packet: u32 = 0, buttons: u16 = 0, lt: u8 = 0, rt: u8 = 0, lx: i16 = 0, ly: i16 = 0, rx: i16 = 0, ry: i16 = 0 }
+
+/// `XINPUT_VIBRATION`.
+@repr(C)
+@derive(Copy)
+priv struct GameRumble { left: u16 = 0, right: u16 = 0 }
+
+/// The library games read Xbox pads with.
+@target(os: "windows")
+pub extern service Xinput {
+    priv fn get_state(slot: u32, mut state: GameState) -> u32 = "XInputGetState";
+    priv fn set_state(slot: u32, rumble: GameRumble) -> u32 = "XInputSetState";
+}
+
+/// What a game reads from a slot, 0 to 3, or `.None` when it is empty.
+pub fn game_view(slot: u32) -> Option<remap.XboxState> needs { Xinput } {
+    let s = GameState {}
+    if Xinput.get_state(slot, mut s) != 0 { return .None }
+    .Some(remap.XboxState {
+        buttons: s.buttons, left_trigger: s.lt, right_trigger: s.rt, left_x: s.lx, left_y: s.ly, right_x: s.rx, right_y: s.ry
+    })
+}
+
+/// The slots that have a pad.
+pub fn game_slots() -> Vec<u32> needs { Xinput } { [slot for slot in [0u32, 1, 2, 3] if game_view(slot) is .Some(_)] }
+
+/// Asks for rumble like a game does.
+pub fn ask_rumble(slot: u32, r: remap.Rumble) -> bool needs { Xinput } {
+    Xinput.set_state(slot, GameRumble { left: r.strong.to_u16() << 8, right: r.weak.to_u16() << 8 }) == 0
+}

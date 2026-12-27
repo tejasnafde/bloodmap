@@ -1,0 +1,157 @@
+/// What a pad sent, with times, as a text file. It holds all that reading and mapping need, so the same
+/// moments can be played again without the pad.
+///
+/// Windows does not give programs the report descriptor itself. The file has the table of controls that
+/// Windows made from it, which is also all that bloodmap reads.
+namespace remap
+
+/// One report, `at` milliseconds after the start.
+pub struct Timed { pub at: u64, pub bytes: Vec<u8> }
+
+/// A pad and what it sent.
+pub struct Recording {
+    pub vendor: u16
+    pub product: u16
+    pub name: str
+    pub layout: Layout
+    pub reports: Vec<Timed>
+    /// When the recording stopped, in milliseconds after the start.
+    pub end: u64
+}
+
+/// Why a recording cannot be used.
+@derive(Eq, Show)
+pub struct BadRecording { pub line: u64, pub why: str }
+
+/// A recording without reports.
+pub fn Recording.new(vendor: u16, product: u16, move name: str, move layout: Layout) -> Recording {
+    Recording { vendor, product, name, layout, reports: [], end: 0 }
+}
+
+/// Whether two reports are the same.
+pub fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Adds a report. One that repeats the report before it changes nothing and is left out.
+pub fn Recording.add(mut r: Recording, at: u64, bytes: [u8]) {
+    r.end = std.num.max(r.end, at)
+    let n = r.reports.len()
+    if n > 0 && same_bytes(r.reports[n - 1].bytes, bytes) { return }
+    let copy: Vec<u8> = []
+    for b in bytes { copy.push(b) }
+    r.reports.push(Timed { at, bytes: move copy })
+}
+
+priv const HEADER: str = "bloodmap recording 1"
+
+/// The text `parse_recording` reads.
+pub fn Recording.text(r: Recording) -> str {
+    let s = "$HEADER\ndevice ${id_text(r.vendor, r.product)}\nname ${r.name}\n"
+    s.push("input_bytes ${r.layout.input_len}\noutput_bytes ${r.layout.output_len}\n")
+    s.push("# control: report id, first bit, bits, lowest, highest, HID usage\n")
+    push_fields(mut s, r.layout.buttons)
+    push_fields(mut s, r.layout.axes)
+    push_fields(mut s, r.layout.hats)
+    s.push("# report: milliseconds, bytes. Repeated reports are left out\n")
+    for t in r.reports {
+        s.push("report ${t.at}")
+        for b in t.bytes {
+            s.push(" ")
+            std.text.push_hex_u64_upper(mut s, b.to_u64(), 2)
+        }
+        s.push("\n")
+    }
+    s.push("end ${r.end}\n")
+    s
+}
+
+priv fn push_fields(mut s: str, fields: Vec<Field>) {
+    for f in fields {
+        s.push("control ${f.report_id} ${f.bit} ${f.size} ${f.min} ${f.max} ")
+        std.text.push_hex_u64_upper(mut s, f.usage.to_u64(), 8)
+        s.push("\n")
+    }
+}
+
+/// The longest report that is accepted. Real ones have fewer than 100 bytes.
+priv const MOST_BYTES: u64 = 4096
+
+/// Reads a recording.
+pub fn parse_recording(text: str) -> Recording fails { BadRecording } {
+    let r = Recording.new(0, 0, "", Layout.new())
+    let line: u64 = 0
+    let has_device = false
+    let has_end = false
+    for whole in text.lines() {
+        line += 1
+        let body = whole.trim()
+        if line == 1 {
+            if body != HEADER { fail BadRecording { line, why: "this is not a bloodmap recording" } }
+            continue
+        }
+        if body.is_empty() || body.starts_with("#") { continue }
+        if has_end { fail BadRecording { line, why: "there is something after the end" } }
+        let words = [w.clone() for w in body.split(" ") if !w.is_empty()]
+        let key = words[0].clone()
+        if key == "name" {
+            r.name = body[4..].trim().clone()
+        } else if words.len() < 2 {
+            fail BadRecording { line, why: "a value is missing" }
+        } else if key == "device" {
+            let .Some(id) = parse_id(words[1]) else { fail BadRecording { line, why: "device must look like 0079:0006" } }
+            r.vendor = id.0
+            r.product = id.1
+            has_device = true
+        } else if key == "input_bytes" || key == "output_bytes" {
+            let n = std.num.parse_u64(words[1]) ?? MOST_BYTES + 1
+            if n > MOST_BYTES { fail BadRecording { line, why: "expected a number of bytes" } }
+            if key == "input_bytes" { r.layout.input_len = n.to_u32() } else { r.layout.output_len = n.to_u32() }
+        } else if key == "control" {
+            let .Some(f) = parse_field(words) else { fail BadRecording { line, why: "expected six numbers for a control" } }
+            r.layout.add(f)
+        } else if key == "report" {
+            let .Some(t) = parse_timed(words) else { fail BadRecording { line, why: "expected milliseconds and bytes" } }
+            if t.at < r.end { fail BadRecording { line, why: "the times go backward" } }
+            r.end = t.at
+            r.reports.push(move t)
+        } else if key == "end" {
+            let end = std.num.parse_u64(words[1]) ?? 0
+            if end < r.end { fail BadRecording { line, why: "the times go backward" } }
+            r.end = end
+            has_end = true
+        } else { fail BadRecording { line, why: "unknown line: $key" } }
+    }
+    if !has_device { fail BadRecording { line, why: "there is no device line" } }
+    if !has_end { fail BadRecording { line, why: "the end is missing, so the file was cut off" } }
+    r.layout.sort()
+    r
+}
+
+priv fn parse_field(words: Vec<str>) -> Option<Field> {
+    if words.len() != 7 { return .None }
+    let id = std.num.parse_u64(words[1]) ?? 256
+    let bit = std.num.parse_u64(words[2]) ?? 0x1_0000
+    let size = std.num.parse_u64(words[3]) ?? 0
+    let usage = std.num.parse_u64_radix(words[6], 16) ?? 0x1_0000_0000
+    if id > 255 || bit >= MOST_BYTES * 8 || size < 1 || size > 32 || usage > 0xFFFF_FFFF { return .None }
+    let low = std.num.parse_i64(words[4]) ?? 0x1_0000_0000
+    let high = std.num.parse_i64(words[5]) ?? 0x1_0000_0000
+    if low < -0x8000_0000 || low > 0x7FFF_FFFF || high < -0x8000_0000 || high > 0x7FFF_FFFF { return .None }
+    .Some(Field { report_id: id.to_u8(), bit: bit.to_u32(), size: size.to_u32(), min: low.to_i32(), max: high.to_i32(), usage: usage.to_u32() })
+}
+
+priv fn parse_timed(words: Vec<str>) -> Option<Timed> {
+    let none: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    let at = std.num.parse_u64(words[1]) ?? none
+    if at == none || words.len() < 3 || words.len() - 2 > MOST_BYTES { return .None }
+    let bytes: Vec<u8> = []
+    for i in 2..words.len() {
+        let b = std.num.parse_u64_radix(words[i], 16) ?? 256
+        if b > 255 { return .None }
+        bytes.push(b.to_u8())
+    }
+    .Some(Timed { at, bytes: move bytes })
+}

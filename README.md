@@ -1,6 +1,6 @@
 # bloodmap
 
-Use any USB game controller as an Xbox 360 controller on Windows. It is a small background program, written in [Blood](https://github.com/anomalyco/blood), without a window, a runtime to install or a service.
+Use any USB game controller as an Xbox 360 controller on Windows. It is a small background program, written in [Blood](https://github.com/anomalyco/blood), that sits next to the clock, without a runtime to install or a service.
 
 Cheap pads often show up in Windows as a plain "USB joystick". Games that expect an Xbox pad ignore them, or get the buttons wrong. Bloodmap reads such a pad and presents a virtual Xbox 360 pad with the controls in the right places.
 
@@ -17,6 +17,7 @@ Early work. **Nobody has played a game with it yet.** What was tried:
 | `learn` and `show` | The same fake pad, with a script in place of a person |
 | Descriptors, profiles, mapping, learning, driver requests | Unit tests |
 | The built in profile for 0079:0006 | **Not verified.** It is a researched guess, though the controls it names exist on the real pad |
+| The tray | In CI on both Windows versions: starting, a second start, learning, pause, sleep and wake messages, start with Windows, quit. **Nobody has clicked the icon or put a computer to sleep with it yet** |
 | A real game | **Not tried** |
 
 The Windows 11 machine in CI is an ARM one that emulates x64.
@@ -30,31 +31,53 @@ Bloodmap needs no administrator rights.
 
 ## Use
 
+Double click `bloodmap.exe`. It sits in the notification area next to the clock, maybe behind the small arrow, and every pad with a profile is now an Xbox pad. No window opens.
+
+| Icon | |
+|---|---|
+| Green, with a d-pad and buttons | A pad is being remapped |
+| Amber, with two bars | Paused |
+| Grey, with a line through it | No pad, or none with a profile |
+
+Click the icon for the menu:
+
+- the pads that are plugged in, and which profile each one uses
+- **Pause** removes the virtual pads until **Resume**
+- **Learn this pad** opens a window that asks for each control, and uses the new profile when that window closes
+- **Open profiles folder**
+- **Start with Windows**, for your account only
+- **Quit**
+
+Remapping stops while the menu is open: the virtual pads rest until it closes. A second double click does not start a second bloodmap; the first one says that it is there.
+
+### In a terminal
+
 ```powershell
+.\bloodmap.exe          # the same as a double click; the terminal is free at once
 .\bloodmap.exe list     # which pads are there, with their ids
 .\bloodmap.exe learn    # press each control when asked; saves a profile
 .\bloodmap.exe show     # move things: what the pad sends, and what games get
 .\bloodmap.exe run      # the virtual Xbox pad is there until Ctrl+C
 ```
 
-To run it in the background, and to stop it:
+`bloodmap stop` ends a bloodmap that runs in the tray or in another terminal. Only one runs at a time.
 
-```powershell
-Start-Process .\bloodmap.exe run -WindowStyle Hidden
-.\bloodmap.exe stop
-```
-
-`run` picks up pads that are plugged in later. A pad without a profile is left alone, except 0079:0006, which has a built in one. It reads profiles when a pad arrives, so start it again after a change.
+Bloodmap picks up pads that are plugged in later. A pad without a profile is left alone, except 0079:0006, which has a built in one. It reads profiles when a pad arrives, so after editing one, choose Pause and Resume.
 
 In `learn`, let go of everything first. A control you do not touch for ten seconds is skipped.
 
 Start bloodmap before the game: many games look for controllers only once.
+
+### One program for both
+
+Windows marks a program as either a console program or a window program. Bloodmap is a console program, so that a terminal waits for its commands and shows what they print. Its manifest asks Windows not to open a console window for a double click. **That needs Windows 11 24H2 or later.** Older versions show a console window for a moment before the tray starts.
 
 ### Options
 
 | | |
 |---|---|
 | `--device 0079:0006` | Pick a pad by its id, for `learn` and `show` |
+| `--wait` | `learn` keeps its window open at the end |
 | `--profiles FOLDER` | Where profiles are. Normally `%APPDATA%\bloodmap` |
 | `--verbose` | `run` prints rumble requests |
 | `--seconds N` | `run` and `show` stop by themselves |
@@ -135,6 +158,8 @@ blood test
 blood lint
 blood build bloodmap.main -o bloodmap
 ```
+
+On Windows, `tools\build.ps1` builds the program and adds the manifest. A plain `blood build` leaves it out, and then a double click shows a console window for a moment.
 
 [AGENTS.md](AGENTS.md) has the layout and the rules, and [UPSTREAM.md](UPSTREAM.md) what came up with Blood itself.
 

@@ -9,8 +9,4 @@ Package {
         Dep { name: "remap" }
         Dep { name: "winpad", allow_ffi: true }
     ]
-    ffi: Ffi {
-        symbols: ["XInputGetState", "XInputSetState"]
-        windows: Link { libs: ["xinput"] }
-    }
 }

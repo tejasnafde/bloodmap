@@ -30,6 +30,7 @@ test "two pads, learning, and starting with Windows" {
     assert menu_items(s)[5].id == DO_LEARN + 1
     s.is_learning = true
     s.starts_with_windows = true
+    assert tooltip(s) == "bloodmap: learning" && picture(s) == .NoPad
     let items = menu_items(s)
     assert items[4].text == "Learning in its own window" && items[4].id == 0
     assert items[6].id == DO_START && items[6].is_checked

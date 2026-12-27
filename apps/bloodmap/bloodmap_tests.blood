@@ -3,13 +3,51 @@ namespace bloodmap
 test "the command line" {
     assert read_options([]).command == .Tray && read_options(["tray", "--profiles", "x"]).command == .Tray
     assert read_options(["learn", "--wait"]).wait
-    assert read_options(["fly"]).command == .Help
+    assert read_options(["fly"]).command == .Wrong
     let o = read_options(["run", "--verbose", "--seconds", "5", "--profiles", "here"])
     assert o.command == .Run && o.verbose && o.seconds == 5 && o.folder == "here"
-    assert read_options(["run", "--seconds", "x"]).command == .Help
+    assert read_options(["run", "--seconds", "x"]).command == .Wrong
     assert read_options(["learn", "--device", "0079:0006"]).device == .Some((0x79, 6))
-    assert read_options(["show", "--device", "nope"]).command == .Help
-    assert read_options(["profile"]).command == .Help && read_options(["profile", "0079:0006"]).command == .Profile
+    assert read_options(["show", "--device", "nope"]).command == .Wrong
+    assert read_options(["profile"]).command == .Wrong && read_options(["profile", "0079:0006"]).command == .Profile
+}
+
+test "options for scripts" {
+    let o = read_options(["record", "a.rec", "--for", "5", "--until-idle", "2"])
+    assert o.command == .Record && o.file == "a.rec" && o.seconds == 5 && o.idle == 2
+    assert read_options(["replay", "a.rec", "--to-driver", "--json"]).to_driver
+    assert read_options(["doctor", "--json"]).json && read_options(["help"]).command == .Help
+    assert read_options(["learn", "--from", "a.rec"]).from == "a.rec" && read_options(["learn", "--record", "b"]).record == "b"
+    assert read_options(["replay", "a.rec", "b.rec"]).command == .Wrong && read_options(["run", "--for", "0"]).command == .Wrong
+    assert read_options(["run", "--until-idle"]).command == .Wrong
+}
+
+test "limits" {
+    let o = read_options(["run", "--for", "10", "--until-idle", "3"])
+    let l = Limit.new(o, 1000)
+    assert l.due() == .Some(4000) && l.reason(3999) == "" && l.reason(4000) == "idle"
+    l.touch(9000)
+    assert l.due() == .Some(11000) && l.reason(10999) == "" && l.reason(11000) == "time"
+    assert Limit.new(read_options(["run"]), 5).due() is .None
+}
+
+test "JSON lines" {
+    assert quoted("a\\b\"c") == "\"a\\\\b\\\"c\"" && maybe("") == "null"
+    let l = remap.Layout.new()
+    l.add(remap.Field { bit: 8, size: 8, max: 255, usage: 0x0001_0030 })
+    l.add(remap.Field { bit: 16, usage: 0x0009_0003 })
+    let p = remap.Profile.new(0x79, 6, "x")
+    p.bind(.A, .Button { number: 3 })
+    let m = remap.Mapper.new(move l, p)
+    let _ = m.feed([0, 0, 1])
+    let line = report_json(12, "0079:0006", [0, 0, 1], m)
+    assert line.starts_with("{\"event\":\"report\",\"ms\":12,\"id\":\"0079:0006\",\"raw\":\"00 00 01\",\"pad\":{\"axes\":{\"x\":-1.00},\"hat\":[],\"buttons\":[3]},\"xbox\":{\"buttons\":[\"a\"],\"lt\":0")
+}
+
+test "the doctor's verdict names the first broken step" {
+    assert verdict(false, false, 0, 0).0 == EXIT_NO_DRIVER && verdict(true, false, 1, 1).0 == EXIT_NOT_SEEN
+    assert verdict(true, true, 0, 0).0 == EXIT_NO_PAD && verdict(true, true, 1, 0).0 == EXIT_NO_PROFILE
+    assert verdict(true, true, 1, 1).0 == EXIT_OK
 }
 
 test "lines for show" {

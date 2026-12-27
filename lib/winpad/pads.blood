@@ -189,6 +189,9 @@ pub fn HidPad.take(mut p: HidPad, mut report: Vec<u8>) -> bool needs { Kernel } 
     p.start()
 }
 
+/// Lets Windows hold more reports, for a caller that must miss none while it prints.
+pub fn HidPad.keep_more(p: HidPad) needs { Hid } { let _ = Hid.set_buffers(p.device, 512) }
+
 /// Sends one output report. False when the pad refused it.
 pub fn HidPad.send(p: HidPad, report: [u8]) -> bool needs { Hid } {
     Hid.set_output(p.device, report, report.len().to_u32()) != 0

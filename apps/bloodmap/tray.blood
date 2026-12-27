@@ -4,6 +4,11 @@ namespace bloodmap
 /// Starts the tray. From a console it starts a copy without one and returns, so that the terminal is
 /// free at once and can be closed.
 pub fn start_tray(o: Options, move folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, winpad.User, winpad.Shell, winpad.Registry, winpad.Programs, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if winpad.session() == 0 {
+        // An SSH session: an icon or a message box here would be seen by nobody.
+        std.sys.Stdio.eprintln("The tray needs the desktop, and this session has none. Use: bloodmap run")
+        return EXIT_FAILED
+    }
     if !winpad.has_console() { return run_tray(o, move folder) }
     let .Some(process) = winpad.start_self("tray${folder_arguments(o)}", false) else {
         std.sys.Stdio.eprintln("The tray could not be started")
@@ -17,15 +22,15 @@ pub fn start_tray(o: Options, move folder: str) -> u8 needs { winpad.Kernel, win
 /// The tray itself, until Quit.
 priv fn run_tray(o: Options, move folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, winpad.User, winpad.Shell, winpad.Registry, winpad.Programs, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let .Some(waiter) = winpad.Waiter.open(true) else {
-        if !winpad.greet_tray() { winpad.show_box("bloodmap already runs in a terminal. Stop it there first, or with: bloodmap stop") }
-        return 0
+        if !winpad.greet_tray() { winpad.show_box("bloodmap already runs in a terminal or for another user. Stop it there first, or with: bloodmap stop") }
+        return EXIT_RUNNING
     }
     let bus = match winpad.Bus.open() {
         .Ok(b) => b,
         .Err(problem) => {
             waiter.close()
             winpad.show_box(bus_text(problem))
-            return 1
+            return EXIT_NO_DRIVER
         }
     }
     let .Some(tray) = winpad.Tray.open() else {

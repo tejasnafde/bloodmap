@@ -1,0 +1,46 @@
+/// Facts about the computer for `bloodmap doctor`.
+namespace winpad
+
+/// `DEVPROPKEY`.
+@repr(C)
+@derive(Copy)
+priv struct PropertyKey { group: Guid, id: u32 }
+
+/// The version of the installed ViGEmBus driver, or "" when Windows does not say.
+pub fn driver_version() -> str needs { Devices } {
+    for path in interfaces(bus_class()) {
+        let .Some(id) = instance_of(wide_text(path.view_of())) else { continue }
+        let node: u32 = 0
+        if Devices.find_node(mut node, wide(id), 0) != 0 { continue }
+        // DEVPKEY_Device_DriverVersion
+        let key = PropertyKey { group: Guid { a: 0xA8B8_65DD, b: 0x2E3D, c: 0x4094, d: [0xAD, 0x97, 0xE5, 0x93, 0xA7, 0x0C, 0x75, 0xD6] }, id: 3 }
+        let kind: u32 = 0
+        let units = Vec.filled<u16>(64, 0)
+        let bytes: u32 = 128
+        if Devices.property(node, key, mut kind, mut units, mut bytes, 0) == 0 { return wide_text(units.view_of()) }
+    }
+    ""
+}
+
+/// The device name in an interface path: "\\?\ROOT#SYSTEM#0001#{...}" is "ROOT\SYSTEM\0001".
+priv fn instance_of(path: str) -> Option<str> {
+    let end = path.find("#{") ?? 0
+    if end < 5 { return .None }
+    .Some(path[4..end].replace("#", "\\"))
+}
+
+/// Whether the HidHide driver is installed. It can hide pads from games while bloodmap still sees them.
+pub fn has_hidhide() -> bool needs { Kernel } {
+    let device = Kernel.create_file(wide("\\\\.\\HidHide"), 0, 3, .None, 3, 0, 0)
+    // 5 and 32: it is there, but kept for administrators or by another program.
+    if device == INVALID_HANDLE { return Kernel.last_error() == 5 || Kernel.last_error() == 32 }
+    let _ = Kernel.close(device)
+    true
+}
+
+/// The Windows session this program runs in. Services and SSH are in session 0, which has no desktop.
+pub fn session() -> u32 needs { Programs } {
+    let id: u32 = 0
+    let _ = Programs.session_of(Programs.own_id(), mut id)
+    id
+}
