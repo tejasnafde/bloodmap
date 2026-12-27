@@ -62,6 +62,76 @@ pub extern service Devices {
     @c_symbol("bloodmap_on_device") priv fn device_handler() -> std.ffi.CFn<fn(u64, u64, u32, u64, u32) -> u32>;
 }
 
+/// user32.
+@target(os: "windows")
+pub extern service User {
+    priv fn wait_any(count: u32, @ptr handles: [u64], ms: u32, kinds: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx";
+    priv fn create_window(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, module: u64, extra: Option<Addr>) -> u64 = "CreateWindowExW";
+    priv fn destroy_window(window: u64) -> i32 = "DestroyWindow";
+    priv fn find_window(@ptr class: [u16], @ptr title: [u16]) -> u64 = "FindWindowW";
+    priv fn set_procedure(window: u64, what: i32, procedure: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>) -> u64 = "SetWindowLongPtrW";
+    priv fn default_procedure(window: u64, message: u32, w: u64, l: i64) -> i64 = "DefWindowProcW";
+    priv fn register_message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
+    priv fn post(window: u64, message: u32, w: u64, l: i64) -> i32 = "PostMessageW";
+    priv fn peek(mut m: Message, window: u64, first: u32, last: u32, how: u32) -> i32 = "PeekMessageW";
+    priv fn dispatch(m: Message) -> i64 = "DispatchMessageW";
+    priv fn create_icon(@ptr image: [u8], bytes: u32, is_icon: i32, version: u32, w: i32, h: i32, flags: u32) -> u64 = "CreateIconFromResourceEx";
+    priv fn destroy_icon(icon: u64) -> i32 = "DestroyIcon";
+    priv fn create_menu() -> u64 = "CreatePopupMenu";
+    priv fn append_menu(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
+    priv fn track_menu(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, window: u64, area: Option<Addr>) -> i32 = "TrackPopupMenu";
+    priv fn destroy_menu(menu: u64) -> i32 = "DestroyMenu";
+    priv fn end_menu() -> i32 = "EndMenu";
+    priv fn cursor(mut p: Point) -> i32 = "GetCursorPos";
+    priv fn to_front(window: u64) -> i32 = "SetForegroundWindow";
+    priv fn message_box(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW";
+    @c_symbol("bloodmap_on_message") priv fn procedure() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+}
+
+/// shell32.
+@target(os: "windows")
+pub extern service Shell {
+    priv fn notify_icon(what: u32, @ptr data: [u8]) -> i32 = "Shell_NotifyIconW";
+    priv fn execute(owner: u64, @ptr verb: [u16], @ptr file: [u16], arguments: Option<Addr>, folder: Option<Addr>, show: i32) -> u64 = "ShellExecuteW";
+}
+
+/// The registry, in advapi32.
+@target(os: "windows")
+pub extern service Registry {
+    priv fn set(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetKeyValueW";
+    priv fn get(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: Option<Addr>, @ptr mut data: [u16], mut bytes: u32) -> i32 = "RegGetValueW";
+    priv fn delete(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW";
+    priv fn delete_key(root: u64, @ptr key: [u16]) -> i32 = "RegDeleteKeyW";
+}
+
+/// Starting programs, and the console.
+@target(os: "windows")
+pub extern service Programs {
+    priv fn create(@ptr app: [u16], @ptr mut line: [u16], a: Option<Addr>, b: Option<Addr>, inherit: i32, flags: u32, environment: Option<Addr>, folder: Option<Addr>, @ptr startup: [u64], mut made: Started) -> i32 = "CreateProcessW";
+    priv fn own_path(module: u64, @ptr mut path: [u16], units: u32) -> u32 = "GetModuleFileNameW";
+    priv fn full_path(@ptr path: [u16], units: u32, @ptr mut full: [u16], name: Option<Addr>) -> u32 = "GetFullPathNameW";
+    priv fn console() -> u32 = "GetConsoleCP";
+    priv fn new_console() -> i32 = "AllocConsole";
+}
+
+/// `MSG`.
+@repr(C)
+@derive(Copy)
+priv struct Message { window: u64 = 0, message: u32 = 0, w: u64 = 0, l: i64 = 0, time: u32 = 0, x: i32 = 0, y: i32 = 0, private: u32 = 0 }
+
+/// `POINT`.
+@repr(C)
+@derive(Copy)
+priv struct Point { x: i32 = 0, y: i32 = 0 }
+
+/// `PROCESS_INFORMATION`.
+@repr(C)
+@derive(Copy)
+priv struct Started { process: u64 = 0, thread: u64 = 0, process_id: u32 = 0, thread_id: u32 = 0 }
+
+/// What the tray needs besides `Windows`.
+pub bundle Desktop = { User, Shell, Registry, Programs }
+
 /// The Windows services this package needs. Provide it around everything here.
 pub bundle Windows = { Kernel, Hid, Devices }
 

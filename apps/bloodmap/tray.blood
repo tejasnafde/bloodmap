@@ -1,0 +1,120 @@
+/// `bloodmap tray`: the same as `run`, with an icon in the notification area and no window.
+namespace bloodmap
+
+/// Starts the tray. From a console it starts a copy without one and returns, so that the terminal is
+/// free at once and can be closed.
+pub fn start_tray(o: Options, move folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, winpad.User, winpad.Shell, winpad.Registry, winpad.Programs, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if !winpad.has_console() { return run_tray(o, move folder) }
+    let .Some(process) = winpad.start_self("tray${folder_arguments(o)}", false) else {
+        std.sys.Stdio.eprintln("The tray could not be started")
+        return 1
+    }
+    winpad.close_program(process)
+    say("bloodmap is in the notification area, next to the clock. For the commands: bloodmap help")
+    0
+}
+
+/// The tray itself, until Quit.
+priv fn run_tray(o: Options, move folder: str) -> u8 needs { winpad.Kernel, winpad.Hid, winpad.Devices, winpad.User, winpad.Shell, winpad.Registry, winpad.Programs, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let .Some(waiter) = winpad.Waiter.open(true) else {
+        if !winpad.greet_tray() { winpad.show_box("bloodmap already runs in a terminal. Stop it there first, or with: bloodmap stop") }
+        return 0
+    }
+    let bus = match winpad.Bus.open() {
+        .Ok(b) => b,
+        .Err(problem) => {
+            waiter.close()
+            winpad.show_box(bus_text(problem))
+            return 1
+        }
+    }
+    let .Some(tray) = winpad.Tray.open() else {
+        bus.close()
+        waiter.close()
+        return 1
+    }
+    let icons: [u64; 3] = [
+        winpad.make_icon(icon_image(.Working), ICON_SIZE), winpad.make_icon(icon_image(.Paused), ICON_SIZE)
+        winpad.make_icon(icon_image(.NoPad), ICON_SIZE),
+    ]
+    let command = sign_in_command(winpad.own_path(), o)
+    let r = Runner.new(move bus, folder.clone(), false, waiter.sees_devices(), .Some([]))
+    r.scan()
+    let is_on = true
+    while is_on {
+        if r.take_changed() {
+            let s = tray_state(r, command)
+            let icon = match picture(s) { .Working => icons[0], .Paused => icons[1], .NoPad => icons[2] }
+            let _ = tray.show(icon, tooltip(s))
+        }
+        if r.take_news() is .Some(line) { tray.tell(line) }
+        let left = r.tick(.None)
+        match waiter.wait_with_window(r.events(), left) {
+            .Stop => { is_on = false }
+            .Devices => r.look_again(3),
+            .Timeout => {}
+            .Ready { index } => {
+                let child = r.child()
+                // The learn window closed, maybe with a new profile.
+                if r.handle(index) {
+                    winpad.close_program(child)
+                    r.reload()
+                }
+            }
+            .Messages => {
+                while tray.next() is .Some(e) {
+                    match e {
+                        .Menu => {
+                            // Nothing is read while the menu is open, so let the virtual pads rest.
+                            r.rest()
+                            let chosen = tray.ask(menu_items(tray_state(r, command)))
+                            r.unrest()
+                            if chosen is .Some(id) { is_on = obey(mut r, id, o, folder, command) && is_on }
+                        }
+                        .Command { id } => { is_on = obey(mut r, id, o, folder, command) && is_on }
+                        .Sleep => r.rest(),
+                        .Woke => r.wake_up(),
+                        .NewTaskbar => { r.is_changed = true }
+                        .SecondStart => tray.tell("bloodmap already runs here. Right click this icon for its menu."),
+                        .Quit => { is_on = false }
+                    }
+                }
+            }
+        }
+    }
+    if r.child() != 0 { winpad.close_program(r.child()) }
+    r.close()
+    tray.close()
+    for icon in icons { winpad.free_icon(icon) }
+    waiter.close()
+    0
+}
+
+priv fn tray_state(r: Runner, command: str) -> TrayState needs { winpad.Registry } {
+    TrayState {
+        pads: r.pads(), is_paused: r.is_paused, is_learning: r.child() != 0
+        // Another command there, such as one for a copy in another folder, does not count.
+        starts_with_windows: (winpad.start_command(winpad.RUN_KEY) ?? "") == command
+    }
+}
+
+/// Does what a menu item says. Returns false for Quit.
+priv fn obey(mut r: Runner, id: u32, o: Options, folder: str, command: str) -> bool needs { winpad.Kernel, winpad.Hid, winpad.Devices, winpad.Shell, winpad.Registry, winpad.Programs, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if id == DO_QUIT { return false }
+    if id == DO_PAUSE { r.pause(!r.is_paused) }
+    if id == DO_FOLDER {
+        let _ = try std.sys.Fs.make_dir_all(folder)
+        let _ = winpad.open_folder(folder)
+    }
+    if id == DO_START {
+        let _ = if (winpad.start_command(winpad.RUN_KEY) ?? "") == command { winpad.clear_start(winpad.RUN_KEY) }
+            else { winpad.set_start(winpad.RUN_KEY, command) }
+    }
+    let pads = r.pads()
+    if id >= DO_LEARN && (id - DO_LEARN).to_u64() < pads.len() && r.child() == 0 {
+        let p = pads[(id - DO_LEARN).to_u64()]
+        let arguments = "learn --wait --device ${remap.id_text(p.vendor, p.product)}${folder_arguments(o)}"
+        if winpad.start_self(arguments, true) is .Some(process) { r.watch_child(process) }
+    }
+    true
+}

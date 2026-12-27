@@ -1,0 +1,57 @@
+namespace bloodmap
+
+priv fn pad(name: str, profile: str) -> PadLine { PadLine { name: name.clone(), vendor: 0x79, product: 6, profile: profile.clone() } }
+
+priv fn state(move pads: Vec<PadLine>) -> TrayState { TrayState { pads, is_paused: false, starts_with_windows: false, is_learning: false } }
+
+priv fn texts(s: TrayState) -> str { std.text.join([i.text.clone() for i in menu_items(s)], "|") }
+
+test "the tray without a pad" {
+    let s = state([])
+    assert tooltip(s) == "bloodmap: no pad" && picture(s) == .NoPad
+    assert texts(s) == "No pad is plugged in||Pause|Learn this pad|Open profiles folder|Start with Windows||Quit"
+    // There is nothing to learn, so that line is grey.
+    assert menu_items(s)[3].id == 0
+}
+
+test "the tray with a pad, paused, and with a pad that has no profile" {
+    let s = state([pad("USB Joystick", BUILT_IN)])
+    assert tooltip(s) == "bloodmap: USB Joystick, remapping" && picture(s) == .Working
+    assert texts(s).starts_with("USB Joystick: built in profile||Pause|Learn this pad|") && menu_items(s)[3].id == DO_LEARN
+    s.is_paused = true
+    assert tooltip(s) == "bloodmap: paused" && picture(s) == .Paused && texts(s).starts_with("USB Joystick: paused||Resume|")
+    let fresh = state([pad("", "")])
+    assert tooltip(fresh) == "bloodmap: 0079:0006 needs a profile" && picture(fresh) == .NoPad
+}
+
+test "two pads, learning, and starting with Windows" {
+    let s = state([pad("One", "C:\\one.profile"), pad("Two", "")])
+    assert texts(s).starts_with("One: your profile|Two: no profile in use||Pause|Learn One|Learn Two|")
+    assert menu_items(s)[5].id == DO_LEARN + 1
+    s.is_learning = true
+    s.starts_with_windows = true
+    let items = menu_items(s)
+    assert items[4].text == "Learning in its own window" && items[4].id == 0
+    assert items[6].id == DO_START && items[6].is_checked
+}
+
+test "the sign in command quotes its paths" {
+    let o = read_options(["tray"])
+    assert sign_in_command("C:\\my pads\\bloodmap.exe", o) == "\"C:\\my pads\\bloodmap.exe\" tray"
+    o.folder = "D:\\p q"
+    assert sign_in_command("b.exe", o) == "\"b.exe\" tray --profiles \"D:\\p q\""
+    o.folder = "D:\\"
+    assert folder_arguments(o) == " --profiles \"D:\\\\\""
+}
+
+test "the icons are whole images that differ in shape" {
+    let on = icon_image(.Working)
+    let off = icon_image(.NoPad)
+    let paused = icon_image(.Paused)
+    assert on.len() == 40 + 32 * 32 * 4 + 32 * 4 && off.len() == on.len() && paused.len() == on.len()
+    // The corner is clear and the middle is solid.
+    assert on[43] == 0 && on[40 + (16 * 32 + 16) * 4 + 3] == 255
+    let shapes: u64 = 0
+    for i in 0..1024u64 { if (on[40 + i * 4] == 255) != (paused[40 + i * 4] == 255) { shapes += 1 } }
+    assert shapes > 20
+}

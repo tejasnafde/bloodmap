@@ -71,6 +71,8 @@ pub enum Wake {
     /// The event at this place in the list that was given to `wait`.
     Ready { index: u64 },
     Timeout,
+    /// A window message, only from `wait_with_window`.
+    Messages,
 }
 
 /// Starts watching. `.None` when another bloodmap already runs in this session.
@@ -107,10 +109,24 @@ pub fn Waiter.wait(mut w: Waiter, events: [u64], ms: Option<u32>) -> Wake needs 
     w.handles.push(w.stop)
     w.handles.push(w.arrival)
     for e in events { w.handles.push(e) }
-    let got = Kernel.wait_any(w.handles.len().to_u32(), w.handles.view_of(), 0, ms ?? FOREVER).to_u64()
+    w.reason(Kernel.wait_any(w.handles.len().to_u32(), w.handles.view_of(), 0, ms ?? FOREVER).to_u64())
+}
+
+/// Like `wait`, and also returns for window messages. Read them all with `Tray.next` afterwards.
+pub fn Waiter.wait_with_window(mut w: Waiter, events: [u64], ms: Option<u32>) -> Wake needs { User } {
+    w.handles.clear()
+    w.handles.push(w.stop)
+    w.handles.push(w.arrival)
+    for e in events { w.handles.push(e) }
+    // Every kind of message (0x4FF), including ones that were already there (4).
+    w.reason(User.wait_any(w.handles.len().to_u32(), w.handles.view_of(), ms ?? FOREVER, 0x4FF, 4).to_u64())
+}
+
+priv fn Waiter.reason(w: Waiter, got: u64) -> Wake {
     if got == 0 { return .Stop }
     if got == 1 { return .Devices }
     if got < w.handles.len() { return .Ready { index: got - 2 } }
+    if got == w.handles.len() { return .Messages }
     if got == 258 { return .Timeout }
     // Waiting failed, which only a broken handle does. Stopping beats spinning.
     .Stop

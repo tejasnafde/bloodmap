@@ -1,0 +1,75 @@
+/// The tray icon, drawn here: a pad from the front. Green while it works, amber with two bars while it
+/// is paused, and grey with a line through it without a pad, so that colour is not the only sign.
+namespace bloodmap
+
+/// Which icon to show.
+@derive(Copy, Eq, Show)
+pub enum Picture { Working, Paused, NoPad }
+
+/// Pixels on each side.
+pub const ICON_SIZE: u32 = 32
+
+/// The icon image Windows expects: a bitmap header, then the rows from the bottom up as blue, green, red
+/// and opacity, then an empty mask.
+pub fn icon_image(k: Picture) -> Vec<u8> {
+    let n = ICON_SIZE
+    let b = std.bytes.Bytes.with_capacity(4264)
+    b.push_u32_le(40)
+    b.push_u32_le(n)
+    // The height counts the pixels and the mask.
+    b.push_u32_le(n * 2)
+    b.push_u16_le(1)
+    b.push_u16_le(32)
+    for _ in 0..6 { b.push_u32_le(0) }
+    let body: [u32; 3] = match k { .Working => [46, 160, 67], .Paused => [201, 134, 18], .NoPad => [125, 125, 125] }
+    for row in 0..n {
+        for x in 0..n {
+            // Sixteen samples in each pixel make the edges smooth.
+            let filled: u32 = 0
+            let bright: u32 = 0
+            for i in 0..16u32 {
+                let px = x.to_f32() + (i % 4).to_f32() / 4.0 + 0.125
+                let py = (n - 1 - row).to_f32() + (i / 4).to_f32() / 4.0 + 0.125
+                let is_mark = in_mark(k, px, py)
+                if is_mark || in_body(px, py) { filled += 1 }
+                if is_mark { bright += 1 }
+            }
+            for c in [2u64, 1, 0] {
+                let v = if filled == 0 { 0 } else { (body[c] * (filled - bright) + 255 * bright) / filled }
+                b.push_byte(v.to_u8())
+            }
+            b.push_byte((filled * 255 / 16).to_u8())
+        }
+    }
+    for _ in 0..n { b.push_u32_le(0) }
+    b.into_vec()
+}
+
+priv fn in_box(x: f32, y: f32, left: f32, top: f32, right: f32, bottom: f32) -> bool {
+    x >= left && x < right && y >= top && y < bottom
+}
+
+priv fn in_circle(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> bool {
+    (x - cx) * (x - cx) + (y - cy) * (y - cy) < r * r
+}
+
+/// The pad: a bar between two round grips.
+priv fn in_body(x: f32, y: f32) -> bool {
+    in_box(x, y, 8.0, 6.0, 24.0, 20.0) || in_circle(x, y, 8.5, 13.5, 7.5) || in_circle(x, y, 23.5, 13.5, 7.5)
+        || in_circle(x, y, 6.0, 20.0, 5.5) || in_circle(x, y, 26.0, 20.0, 5.5)
+}
+
+/// The white part.
+priv fn in_mark(k: Picture, x: f32, y: f32) -> bool {
+    match k {
+        // A d-pad and two buttons.
+        .Working => in_box(x, y, 7.5, 9.5, 10.5, 17.5) || in_box(x, y, 5.0, 12.0, 13.0, 15.0)
+            || in_circle(x, y, 21.0, 15.5, 2.2) || in_circle(x, y, 25.5, 11.5, 2.2),
+        .Paused => in_box(x, y, 11.0, 8.0, 14.5, 18.5) || in_box(x, y, 17.5, 8.0, 21.0, 18.5),
+        .NoPad => {
+            // From the lower left to the upper right.
+            let off = x + y - 32.0
+            off > -2.4 && off < 2.4 && x > 4.0 && x < 28.0
+        }
+    }
+}

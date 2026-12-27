@@ -3,7 +3,7 @@ namespace bloodmap
 
 /// What to do.
 @derive(Copy, Eq, Show)
-pub enum Command { Help, List, Learn, Run, Show, Stop, Profile }
+pub enum Command { Help, List, Learn, Run, Show, Stop, Profile, Tray }
 
 /// Everything the command line can say.
 pub struct Options {
@@ -14,6 +14,8 @@ pub struct Options {
     pub folder: str
     /// Print rumble requests.
     pub verbose: bool
+    /// Wait for Enter at the end.
+    pub wait: bool
     /// Stop after this many seconds. 0 runs on.
     pub seconds: u64
 }
@@ -22,15 +24,17 @@ pub struct Options {
 pub const HELP: str = """
 bloodmap: use any USB game controller as an Xbox 360 controller
 
+  bloodmap                      sit in the notification area, next to the clock (also: bloodmap tray)
   bloodmap list                 show the controllers that are plugged in
   bloodmap learn                press each control when asked, and save a profile
-  bloodmap run                  present the virtual Xbox controller until stopped
+  bloodmap run                  the same as the tray, but in this terminal until stopped
   bloodmap show                 print what the controller sends and what games would get
   bloodmap profile 0079:0006    print the profile in use for a controller
-  bloodmap stop                 stop a bloodmap that runs in the background
+  bloodmap stop                 stop a bloodmap that runs in the tray or elsewhere
 
   --device 0079:0006   pick a controller by its id (learn, show)
   --profiles FOLDER    where profiles are, instead of %APPDATA%\\bloodmap
+  --wait               learn: keep the window open at the end
   --verbose            run: print rumble requests
   --seconds N          run, show: stop after N seconds
 
@@ -38,19 +42,25 @@ bloodmap: use any USB game controller as an Xbox 360 controller
 
 /// Reads the arguments. Anything unknown asks for help.
 pub fn read_options(args: Vec<str>) -> Options {
-    let o = Options { command: .Help, device: .None, folder: "", verbose: false, seconds: 0 }
-    if args.len() == 0 { return o }
+    let o = Options { command: .Help, device: .None, folder: "", verbose: false, wait: false, seconds: 0 }
+    if args.len() == 0 {
+        // A double click.
+        o.command = .Tray
+        return o
+    }
     let command: Command = if args[0] == "list" { .List }
         else if args[0] == "learn" { .Learn }
         else if args[0] == "run" { .Run }
         else if args[0] == "show" { .Show }
         else if args[0] == "stop" { .Stop }
+        else if args[0] == "tray" { .Tray }
         else if args[0] == "profile" { .Profile }
         else { .Help }
     let i: u64 = 1
     while i < args.len() {
         let has_value = i + 1 < args.len()
         if args[i] == "--verbose" { o.verbose = true }
+        else if args[i] == "--wait" { o.wait = true }
         else if args[i] == "--profiles" && has_value {
             i += 1
             o.folder = args[i].clone()

@@ -2,7 +2,7 @@
 /// plain HID pad, plays a script on it, and reads back what bloodmap makes of it through XInput.
 Package {
     name: "fakepad"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "fakepad.main"
     caps: [.Stdio, .Clock, .Env]
     deps: [

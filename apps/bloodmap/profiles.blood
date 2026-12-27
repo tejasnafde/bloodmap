@@ -1,6 +1,9 @@
 /// Finds and saves profile files, one for each kind of pad.
 namespace bloodmap
 
+/// `Loaded.from` for a profile that is part of the program.
+pub const BUILT_IN: str = "built in"
+
 /// The folder in use.
 pub fn profile_folder(o: Options) -> str needs { std.sys.Env } {
     if !o.folder.is_empty() { return o.folder.clone() }
@@ -34,6 +37,6 @@ pub fn load_profile(folder: str, vendor: u16, product: u16) -> Result<Option<Loa
         }
     }
     let known = remap.built_in(vendor, product)
-    if move known is .Some(profile) { return .Ok(.Some(Loaded { profile: move profile, from: "built in" })) }
+    if move known is .Some(profile) { return .Ok(.Some(Loaded { profile: move profile, from: BUILT_IN })) }
     .Ok(.None)
 }

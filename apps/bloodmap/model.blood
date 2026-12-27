@@ -1,0 +1,82 @@
+/// What the tray shows for a given state. Plain values, so it is tested without a desktop.
+namespace bloodmap
+
+/// Everything the menu, the tooltip and the icon depend on.
+pub struct TrayState {
+    pub pads: Vec<PadLine>
+    pub is_paused: bool
+    pub starts_with_windows: bool
+    /// Whether the learn window is open.
+    pub is_learning: bool
+}
+
+/// Menu commands.
+pub const DO_PAUSE: u32 = 1
+/// Opens the folder with the profiles.
+pub const DO_FOLDER: u32 = 2
+/// Starts with Windows, or no longer.
+pub const DO_START: u32 = 3
+/// Ends the program.
+pub const DO_QUIT: u32 = 4
+/// Learns the first pad. The next numbers are for the next pads.
+pub const DO_LEARN: u32 = 100
+
+priv fn is_working(s: TrayState) -> bool {
+    if s.is_paused { return false }
+    for p in s.pads { if !p.profile.is_empty() { return true } }
+    false
+}
+
+/// The icon for a state.
+pub fn picture(s: TrayState) -> Picture {
+    if s.is_paused { .Paused } else if is_working(s) { .Working } else { .NoPad }
+}
+
+priv fn pad_name(p: PadLine) -> str { if p.name.is_empty() { remap.id_text(p.vendor, p.product) } else { p.name.clone() } }
+
+/// The text over the icon.
+pub fn tooltip(s: TrayState) -> str {
+    if s.is_paused { return "bloodmap: paused" }
+    if s.pads.len() == 0 { return "bloodmap: no pad" }
+    let working = [pad_name(p) for p in s.pads if !p.profile.is_empty()]
+    if working.len() == 0 { return "bloodmap: ${pad_name(s.pads[0])} needs a profile" }
+    "bloodmap: ${std.text.join(working, ", ")}, remapping"
+}
+
+/// The menu for a state.
+pub fn menu_items(s: TrayState) -> Vec<winpad.MenuItem> {
+    let items: Vec<winpad.MenuItem> = []
+    if s.pads.len() == 0 { items.push(winpad.MenuItem { id: 0, text: "No pad is plugged in" }) }
+    for p in s.pads {
+        let what = if s.is_paused { "paused" } else if p.profile.is_empty() { "no profile in use" }
+            else if p.profile == BUILT_IN { "built in profile" } else { "your profile" }
+        items.push(winpad.MenuItem { id: 0, text: "${pad_name(p)}: $what" })
+    }
+    items.push(winpad.MenuItem { id: 0, text: "" })
+    items.push(winpad.MenuItem { id: DO_PAUSE, text: if s.is_paused { "Resume" } else { "Pause" } })
+    if s.is_learning {
+        items.push(winpad.MenuItem { id: 0, text: "Learning in its own window" })
+    } else if s.pads.len() == 0 {
+        items.push(winpad.MenuItem { id: 0, text: "Learn this pad" })
+    } else {
+        for i in 0..s.pads.len() {
+            let text = if s.pads.len() == 1 { "Learn this pad" } else { "Learn ${pad_name(s.pads[i])}" }
+            items.push(winpad.MenuItem { id: DO_LEARN + i.to_u32(), text })
+        }
+    }
+    items.push(winpad.MenuItem { id: DO_FOLDER, text: "Open profiles folder" })
+    items.push(winpad.MenuItem { id: DO_START, text: "Start with Windows", is_checked: s.starts_with_windows })
+    items.push(winpad.MenuItem { id: 0, text: "" })
+    items.push(winpad.MenuItem { id: DO_QUIT, text: "Quit" })
+    items
+}
+
+/// The arguments with which another copy uses the same profiles.
+pub fn folder_arguments(o: Options) -> str {
+    if o.folder.is_empty() { return "" }
+    // A single backslash before the closing quote would make it part of the path.
+    " --profiles \"${o.folder}${if o.folder.ends_with("\\") { "\\" } else { "" }}\""
+}
+
+/// What Windows runs at sign in.
+pub fn sign_in_command(path: str, o: Options) -> str { "\"$path\" tray${folder_arguments(o)}" }

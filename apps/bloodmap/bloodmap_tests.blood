@@ -1,7 +1,9 @@
 namespace bloodmap
 
 test "the command line" {
-    assert read_options([]).command == .Help && read_options(["fly"]).command == .Help
+    assert read_options([]).command == .Tray && read_options(["tray", "--profiles", "x"]).command == .Tray
+    assert read_options(["learn", "--wait"]).wait
+    assert read_options(["fly"]).command == .Help
     let o = read_options(["run", "--verbose", "--seconds", "5", "--profiles", "here"])
     assert o.command == .Run && o.verbose && o.seconds == 5 && o.folder == "here"
     assert read_options(["run", "--seconds", "x"]).command == .Help

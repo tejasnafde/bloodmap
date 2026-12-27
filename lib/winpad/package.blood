@@ -1,12 +1,14 @@
-/// The Windows side: finding and reading HID pads, sending rumble, and the ViGEmBus driver.
+/// The Windows side: finding and reading HID pads, sending rumble, the ViGEmBus driver, and the tray icon.
 /// Every call goes straight to a system library. There is no C source here.
 Package {
     name: "winpad"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: []
     deps: [Dep { name: "remap" }]
     ffi: Ffi {
         symbols: [
+            "AllocConsole",
+            "AppendMenuW",
             "CM_Get_Device_Interface_ListW",
             "CM_Get_Device_Interface_List_SizeW",
             "CM_Register_Notification",
@@ -16,8 +18,23 @@ Package {
             "CreateEventA",
             "CreateEventW",
             "CreateFileW",
+            "CreateIconFromResourceEx",
+            "CreatePopupMenu",
+            "CreateProcessW",
+            "CreateWindowExW",
+            "DefWindowProcW",
+            "DestroyIcon",
+            "DestroyMenu",
+            "DestroyWindow",
             "DeviceIoControl",
+            "DispatchMessageW",
+            "EndMenu",
+            "FindWindowW",
+            "GetConsoleCP",
+            "GetCursorPos",
+            "GetFullPathNameW",
             "GetLastError",
+            "GetModuleFileNameW",
             "GetOverlappedResult",
             "GetProcessHeap",
             "HeapAlloc",
@@ -31,16 +48,31 @@ Package {
             "HidP_GetCaps",
             "HidP_GetValueCaps",
             "HidP_SetData",
+            "MessageBoxW",
+            "MsgWaitForMultipleObjectsEx",
             "OpenEventA",
+            "PeekMessageW",
+            "PostMessageW",
             "ReadFile",
+            "RegDeleteKeyValueW",
+            "RegDeleteKeyW",
+            "RegGetValueW",
+            "RegSetKeyValueW",
+            "RegisterWindowMessageW",
             "RtlMoveMemory",
             "SetConsoleCtrlHandler",
             "SetEvent",
+            "SetForegroundWindow",
+            "SetWindowLongPtrW",
+            "ShellExecuteW",
+            "Shell_NotifyIconW",
             "Sleep",
+            "TrackPopupMenu",
             "WaitForMultipleObjects",
             "bloodmap_on_ctrl",
             "bloodmap_on_device",
+            "bloodmap_on_message",
         ]
-        windows: Link { libs: ["hid", "cfgmgr32"] }
+        windows: Link { libs: ["hid", "cfgmgr32", "user32", "shell32", "advapi32"] }
     }
 }

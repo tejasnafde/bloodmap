@@ -13,13 +13,27 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.F
         std.sys.Stdio.eprintln("bloodmap works on Windows only")
         return 1
     }
-    provide { winpad.Windows } {
+    provide { winpad.Windows, winpad.Desktop } {
         match o.command {
             .List => {
                 list_pads(folder)
                 0
             }
-            .Learn => learn_pad(o, folder),
+            .Tray => {
+                // Windows and the learn window may start in another folder.
+                if !o.folder.is_empty() { o.folder = winpad.full_path(o.folder) }
+                start_tray(o, move folder)
+            }
+            .Learn => {
+                if o.wait { winpad.need_console() }
+                let status = learn_pad(o, folder)
+                if o.wait {
+                    say("Press Enter to close this window")
+                    let line = std.bytes.Bytes.with_capacity(64)
+                    let _ = try std.sys.Stdio.read_in(mut line)
+                }
+                status
+            }
             .Run => run_pads(o, move folder),
             .Show => show_pad(o, folder),
             .Stop => {
