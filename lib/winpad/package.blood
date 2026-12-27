@@ -81,5 +81,6 @@ Package {
             "bloodmap_on_device",
             "bloodmap_on_message",
         ]
-        windows: Link { libs: ["hid", "cfgmgr32", "user32", "shell32", "advapi32"]    }
+        windows: Link { libs: ["hid", "cfgmgr32", "user32", "shell32", "advapi32"] }
+    }
 }

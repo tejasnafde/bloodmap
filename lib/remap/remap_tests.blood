@@ -106,7 +106,7 @@ test "profiles survive being written and read" {
     p.left_deadzone = 0.25
     let again = parse_profile(p.text())?
     assert again.text() == p.text()
-    assert again.vendor == 0x0079 && again.product == 6 && !again.verified && again.motors == .DragonRise
+    assert again.vendor == 0x0079 && again.product == 6 && again.verified && again.motors == .DragonRise
     for t in TARGETS { assert again.source(t) == p.source(t) }
     assert again.left_deadzone == 0.25
 }

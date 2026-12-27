@@ -10,13 +10,13 @@ Early work. **Nobody has played a game with it yet.** What was tried:
 
 | | Tried with |
 |---|---|
-| A real pad, 0079:0006 "USB Joystick" | On an x64 Windows 11 laptop (build 26300): found, layout read, virtual Xbox pad in XInput, everything centred while the pad was at rest. **No button was pressed yet** |
+| A real pad, 0079:0006 "USB Joystick" | On an x64 Windows 11 laptop (build 26300): found, layout read, virtual Xbox pad in XInput, everything centred while the pad was at rest. Its owner pressed every control for `learn`. **Not checked yet:** what games get from those presses |
 | In CI on every change: plugging in, reading, mapping, unplugging, plugging in again | A fake pad on Windows 11: a virtual DualShock 4, which Windows treats like any plain HID pad |
 | The virtual Xbox pad | The real ViGEmBus 1.22.0 driver, read back through XInput, the way games do |
 | Rumble from a game | Arrives at bloodmap. **No motor has run** |
 | `learn` and `show` | The same fake pad, with a script in place of a person |
 | Descriptors, profiles, mapping, learning, driver requests | Unit tests |
-| The built in profile for 0079:0006 | **Not verified.** It is a researched guess, though the controls it names exist on the real pad |
+| The built in profile for 0079:0006 | `learn` on that real pad gave the same 20 controls. The rumble commands are **not verified** |
 | The tray | In CI on both Windows versions: starting, a second start, learning, pause, sleep and wake messages, start with Windows, quit. **Nobody has clicked the icon or put a computer to sleep with it yet** |
 | A real game | **Not tried** |
 
@@ -113,7 +113,11 @@ A recording is a text file with every control's place in the report, and each re
 
 `scripts/dock.sh` copies a build to a Windows computer, runs one command there with a time limit, and prints the result. `BLOODMAP_HOST` and `BLOODMAP_HOME` choose the computer and the Windows profile.
 
-A program started over SSH runs in session 0, away from the desktop. It cannot show the tray icon.
+A program started over SSH runs in session 0, away from the desktop. Tried on the Windows 11 laptop with the real pad:
+
+- **Works:** finding and reading the pad, the ViGEmBus driver, and virtual pads, which appear in XInput. So `doctor`, `list`, `show`, `record`, `replay` and `run` all work.
+- **Does not work:** the tray. `bloodmap tray` says so and ends with exit code 1, because nobody would see its icon.
+- **Not tried:** a tray that runs on the desktop at the same time. By design `run` over SSH then ends with exit code 5, and `bloodmap stop` cannot end the tray of another user.
 
 ### One program for both
 

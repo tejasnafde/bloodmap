@@ -1,0 +1,26 @@
+bloodmap recording 1
+device 0079:0006
+name USB Joystick
+input_bytes 9
+output_bytes 8
+# control: report id, first bit, bits, lowest, highest, HID usage
+control 0 52 1 0 1 00090001
+control 0 53 1 0 1 00090002
+control 0 54 1 0 1 00090003
+control 0 55 1 0 1 00090004
+control 0 56 1 0 1 00090005
+control 0 57 1 0 1 00090006
+control 0 58 1 0 1 00090007
+control 0 59 1 0 1 00090008
+control 0 60 1 0 1 00090009
+control 0 61 1 0 1 0009000A
+control 0 62 1 0 1 0009000B
+control 0 63 1 0 1 0009000C
+control 0 8 8 0 255 00010030
+control 0 16 8 0 255 00010031
+control 0 32 8 0 255 00010032
+control 0 40 8 0 255 00010035
+control 0 48 4 0 7 00010039
+# report: milliseconds, bytes. Repeated reports are left out
+report 3 00 7F 7F 00 80 80 0F 00 00
+end 3004

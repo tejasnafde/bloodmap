@@ -249,10 +249,10 @@ pub fn built_in(vendor: u16, product: u16) -> Option<Profile> {
 /// follow what other projects recorded for this id. The right stick is the least certain: the pad
 /// lists two "z" axes, and Linux users report the second one as the live one.
 pub const DRAGONRISE: str = """
-# Built in, and not verified with a real pad. Run: bloodmap learn
+# Built in. Learning a real pad gave the same controls. If yours differs, run: bloodmap learn
 device = 0079:0006
 name = Generic DragonRise USB pad
-verified = no
+verified = yes
 
 a = button 3
 b = button 2
