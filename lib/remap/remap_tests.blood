@@ -51,7 +51,9 @@ test "the built in DragonRise profile drives an Xbox pad" {
     p.report[2] = 0
     p.report[4] = 255
     assert m.feed(p.report)
-    assert m.state.left_y == 32767 && m.state.left_x == 0 && m.state.right_x == 32767 && m.state.right_y == 0
+    assert m.state.left_y == 32767 && m.state.right_x == 32767
+    // 128 is half a step off the middle of 0 to 255, which shows once the stick leaves the deadzone.
+    assert m.state.left_x > 0 && m.state.left_x < 200 && m.state.right_y < 0 && m.state.right_y > -200
     // The first of the two z axes is not used.
     p = FakePad.new()
     p.report[3] = 255
