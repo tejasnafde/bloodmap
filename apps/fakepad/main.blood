@@ -22,7 +22,6 @@ pub extern service Xinput {
 priv const REST: [u8; 9] = [128, 128, 128, 128, 8, 0, 0, 0, 0]
 
 /// One step: what the fake pad sends and what a game must see.
-@derive(Copy)
 priv struct Step { name: str, report: [u8; 9], want: remap.XboxState }
 
 priv fn steps() -> Vec<Step> {
@@ -49,7 +48,7 @@ priv fn first_slot() -> Option<u32> needs { Xinput } {
     .None
 }
 
-priv fn sleep(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+priv fn sleep(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
 
 /// Waits up to ten seconds for a slot to fill or to empty.
 priv fn wait_slot(want: bool) -> Option<u32> needs { Xinput, std.sys.Clock } {

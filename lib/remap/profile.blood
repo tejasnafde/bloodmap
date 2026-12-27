@@ -164,7 +164,7 @@ pub fn id_text(vendor: u16, product: u16) -> str {
 
 /// Reads "button 3", "axis x", "axis y invert", "axis z.2", "axis rx+" or "hat up".
 pub fn parse_source(text: str) -> Option<Source> {
-    let words = [w for w in std.text.ascii_lower_str(text).split(" ") if !w.is_empty()]
+    let words = [w.clone() for w in std.text.ascii_lower_str(text).split(" ") if !w.is_empty()]
     if words.len() < 2 { return .None }
     if words[0] == "button" && words.len() == 2 {
         let n = std.num.parse_u64(words[1]) ?? 0
@@ -241,7 +241,7 @@ priv fn hundredths(v: f32) -> str {
 /// The profile bloodmap has for a pad without a file, if any.
 pub fn built_in(vendor: u16, product: u16) -> Option<Profile> {
     if vendor != 0x0079 || product != 0x0006 { return .None }
-    let made = try { .Some(parse_profile(DRAGONRISE)?) } catch { BadProfile { .. } => .None }
+    let made = try { Option.Some(parse_profile(DRAGONRISE)?) } catch { BadProfile { .. } => .None }
     move made
 }
 

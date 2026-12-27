@@ -69,7 +69,7 @@ pub fn Bus.slot(b: Bus, serial: u32) -> Option<u32> needs { Kernel } {
     if !request_control(b.request, b.device, remap.code_user_index(), remap.answer_request(serial), true) { return .None }
     if request_result(b.request, b.device, true) is .None { return .None }
     let answer = Vec.filled<u8>(12, 0)
-    Kernel.copy_out(mut answer, b.request.buffer(), 12)
+    Kernel.copy_out(mut answer, buffer_of(b.request), 12)
     let slot = remap.bits_at(answer, 64, 32)
     if slot < 4 { .Some(slot) } else { .None }
 }
@@ -105,7 +105,7 @@ pub fn RumbleWatch.take(mut w: RumbleWatch) -> Option<remap.Rumble> needs { Kern
     w.is_pending = false
     if request_result(w.request, w.device, false) is .None { return .None }
     let answer = Vec.filled<u8>(12, 0)
-    Kernel.copy_out(mut answer, w.request.buffer(), 12)
+    Kernel.copy_out(mut answer, buffer_of(w.request), 12)
     if w.start() { .Some(remap.read_rumble(answer)) } else { .None }
 }
 

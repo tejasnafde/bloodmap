@@ -181,7 +181,7 @@ pub fn open_pad(f: Found, exclusive: bool) -> Option<Opened> needs { Kernel, Hid
 
 priv fn HidPad.start(mut p: HidPad) -> bool needs { Kernel } {
     let none: Option<Count> = .None
-    let ok = Kernel.read_file(addr(p.device), .Some(p.request.buffer()), p.request.size, mut none, .Some(p.request.block))
+    let ok = Kernel.read_file(addr(p.device), .Some(buffer_of(p.request)), p.request.size, mut none, .Some(p.request.block))
     p.is_pending = ok != 0 || Kernel.last_error() == ERROR_IO_PENDING
     p.is_pending
 }
@@ -195,7 +195,7 @@ pub fn HidPad.take(mut p: HidPad, mut report: Vec<u8>) -> bool needs { Kernel } 
     p.is_pending = false
     let .Some(done) = request_result(p.request, p.device, false) else { return false }
     for _ in 0..done { report.push(0) }
-    if done > 0 { Kernel.copy_out(mut report, p.request.buffer(), done.to_u64()) }
+    if done > 0 { Kernel.copy_out(mut report, buffer_of(p.request), done.to_u64()) }
     p.start()
 }
 

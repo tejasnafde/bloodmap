@@ -120,12 +120,12 @@ pub fn bits_at(report: [u8], start: u32, size: u32) -> u32 {
 /// The raw bits as a number: signed when the range goes below zero.
 priv fn Field.number(f: Field, raw: u32) -> i64 {
     let v = raw.to_i64()
-    if f.min < 0 && f.size < 33 && (raw >> (f.size - 1)) & 1 == 1 { v - (1i64 << f.size.to_u64()) } else { v }
+    if f.min < 0 && f.size < 33 && (raw >> (f.size - 1)) & 1 == 1 { v - (1i64 << f.size.to_i64()) } else { v }
 }
 
 /// The range. Some pads declare 255 in one byte, which reads as -1; then all the bits are the range.
 priv fn Field.range(f: Field) -> (i64, i64) {
-    if f.max > f.min { (f.min.to_i64(), f.max.to_i64()) } else { (0, (1i64 << f.size.to_u64()) - 1) }
+    if f.max > f.min { (f.min.to_i64(), f.max.to_i64()) } else { (0, (1i64 << f.size.to_i64()) - 1) }
 }
 
 /// An axis value as -1 to 1.

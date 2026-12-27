@@ -7,7 +7,6 @@ namespace remap
 priv enum Kind { Press, Pull, Push }
 
 /// One question.
-@derive(Copy)
 pub struct Question { pub target: Target, pub ask: str, priv kind: Kind }
 
 priv fn question(at: u64) -> Option<Question> {

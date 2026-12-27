@@ -34,15 +34,15 @@ priv fn request_free(r: Request, file: u64, pending: bool) needs { Kernel } {
     let _ = Kernel.free(Kernel.heap(), 0, .Some(r.block))
 }
 
-priv fn Request.buffer(r: Request) -> Addr { Addr { raw: r.block.raw + OVERLAPPED_SIZE } }
+priv fn buffer_of(r: Request) -> Addr { Addr { raw: r.block.raw + OVERLAPPED_SIZE } }
 
 /// Sends a request to a driver and returns while it runs. The answer overwrites the input.
 priv fn request_control(r: Request, device: u64, code: u32, input: [u8], answers: bool) -> bool needs { Kernel } {
     let size = input.len().to_u32()
     if size > r.size { return false }
     let done: u32 = 0
-    Kernel.copy_in(r.buffer(), input, input.len())
-    let at: Option<Addr> = .Some(r.buffer())
+    Kernel.copy_in(buffer_of(r), input, input.len())
+    let at: Option<Addr> = .Some(buffer_of(r))
     let ok = Kernel.control(device, code, at, size, if answers { at } else { .None }, if answers { size } else { 0 }, mut done, .Some(r.block))
     ok != 0 || Kernel.last_error() == ERROR_IO_PENDING
 }
