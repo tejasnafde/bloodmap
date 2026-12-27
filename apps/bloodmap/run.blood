@@ -176,14 +176,14 @@ priv fn Runner.pass_input(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.
 
 /// Moves a rumble request from the virtual pad to the physical one.
 priv fn Runner.pass_rumble(mut r: Runner, at: u64) needs { winpad.Kernel, winpad.Hid, std.sys.Stdio } {
-    let got: Option<remap.Rumble> = .None
-    if mut r.slots[at].rumble is .Some(w) { got = w.take() }
-    let .Some(speeds) = got else {
-        let old = std.mem.replace(mut r.slots[at].rumble, .None)
-        if move old is .Some(w) { w.close() }
+    let held = std.mem.replace(mut r.slots[at].rumble, .None)
+    let .Some(watch) = move held else { return }
+    let .Some(speeds) = watch.take() else {
+        watch.close()
         r.list_events()
         return
     }
+    r.slots[at].rumble = .Some(move watch)
     if r.verbose { say("rumble strong ${speeds.strong} weak ${speeds.weak}") }
     r.slots[at].send_rumble(speeds)
 }

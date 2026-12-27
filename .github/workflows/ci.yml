@@ -45,7 +45,7 @@ jobs:
           'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
 
       - name: Check
-        run: blood check
+        run: blood check --all-errors
 
       - name: Test
         run: blood test
