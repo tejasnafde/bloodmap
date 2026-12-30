@@ -1,5 +1,7 @@
 # bloodmap
 
+[![BloodPkg](https://bloodpkg.org/badge/tejasnafde/bloodmap.svg)](https://bloodpkg.org/pkg/tejasnafde/bloodmap/)
+
 Use any USB game controller as an Xbox 360 controller on Windows. It is a small background program, written in [Blood](https://github.com/anomalyco/blood), that sits next to the clock, without a runtime to install or a service.
 
 Cheap pads often show up in Windows as a plain "USB joystick". Games that expect an Xbox pad ignore them, or get the buttons wrong. Bloodmap reads such a pad and presents a virtual Xbox 360 pad with the controls in the right places.
