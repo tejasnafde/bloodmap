@@ -12,7 +12,7 @@ Early work. It has been tested on Windows 11 with one game, [Voidstrike](https:/
 
 | | Tried with |
 |---|---|
-| A real pad, 0079:0006 "USB Joystick" | On an x64 Windows 11 laptop (build 26300): found, layout read, virtual Xbox pad in XInput, everything centred while the pad was at rest. Its owner pressed every control for `learn`. **Not checked yet:** what games get from those presses |
+| A real pad, 0079:0006 "USB Joystick" | On an x64 Windows 11 laptop (build 26300): found, layout read, virtual Xbox pad in XInput, everything centred while the pad was at rest. Its owner pressed every control for `learn`, then played Voidstrike with it |
 | In CI on every change: plugging in, reading, mapping, unplugging, plugging in again | A fake pad on Windows 11: a virtual DualShock 4, which Windows treats like any plain HID pad |
 | The virtual Xbox pad | The real ViGEmBus 1.22.0 driver, read back through XInput, the way games do |
 | Rumble from a game | Arrives at bloodmap. **No motor has run** |
@@ -21,7 +21,7 @@ Early work. It has been tested on Windows 11 with one game, [Voidstrike](https:/
 | The built in profile for 0079:0006 | `learn` on that real pad gave the same 20 controls. The rumble commands are **not verified** |
 | The tray | In CI on both Windows versions: starting, a second start, learning, pause, sleep and wake messages, start with Windows, quit. **Nobody has looked at the icon, clicked it, or put a computer to sleep with it yet** |
 | The commands for scripts | In CI with the fake pad, and `doctor`, `show`, `record` and `run` over SSH on that laptop with the real pad at rest |
-| A real game | [Voidstrike](https://github.com/tejasnafde/voidstrike), on Windows 11 |
+| A real game | [Voidstrike](https://github.com/tejasnafde/voidstrike), on Windows 11 with that pad and v0.2.0. The game's log shows it using the virtual Xbox pad, and a full left trigger pull launching a missile |
 
 The Windows 11 machine in CI is an ARM one that emulates x64.
 
