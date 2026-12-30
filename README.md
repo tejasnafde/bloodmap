@@ -1,12 +1,14 @@
 # bloodmap
 
-Use any USB game controller as an Xbox 360 controller on Windows. It is a small background program, written in [Blood](https://github.com/anomalyco/blood), that sits next to the clock, without a runtime to install or a service.
+[![CI](https://github.com/tejasnafde/bloodmap/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tejasnafde/bloodmap/actions/workflows/ci.yml)
+
+Use any USB game controller as an Xbox 360 controller on Windows. It is a small background program, written in [Blood](https://github.com/anomalyco/blood) 0.0.23, that sits next to the clock, without a runtime to install or a service.
 
 Cheap pads often show up in Windows as a plain "USB joystick". Games that expect an Xbox pad ignore them, or get the buttons wrong. Bloodmap reads such a pad and presents a virtual Xbox 360 pad with the controls in the right places.
 
 ## Status
 
-Early work. **Nobody has played a game with it yet.** What was tried:
+Early work. It has been tested on Windows 11 with one game, [Voidstrike](https://github.com/tejasnafde/voidstrike). What was tried:
 
 | | Tried with |
 |---|---|
@@ -19,7 +21,7 @@ Early work. **Nobody has played a game with it yet.** What was tried:
 | The built in profile for 0079:0006 | `learn` on that real pad gave the same 20 controls. The rumble commands are **not verified** |
 | The tray | In CI on both Windows versions: starting, a second start, learning, pause, sleep and wake messages, start with Windows, quit. **Nobody has looked at the icon, clicked it, or put a computer to sleep with it yet** |
 | The commands for scripts | In CI with the fake pad, and `doctor`, `show`, `record` and `run` over SSH on that laptop with the real pad at rest |
-| A real game | **Not tried** |
+| A real game | [Voidstrike](https://github.com/tejasnafde/voidstrike), on Windows 11 |
 
 The Windows 11 machine in CI is an ARM one that emulates x64.
 
@@ -41,6 +43,10 @@ Double click `bloodmap.exe`. It sits in the notification area next to the clock,
 | Grey, with a line through it | No pad, or none with a profile |
 
 Click the icon for the menu:
+
+![The bloodmap menu: the pad and its profile, Pause, Learn this pad, Open profiles folder, Start with Windows, Quit](docs/tray-menu.png)
+
+This picture is from the CI test on Windows 11, with the fake pad. The menu has:
 
 - the pads that are plugged in, and which profile each one uses
 - **Pause** removes the virtual pads until **Resume**
@@ -216,7 +222,7 @@ blood build bloodmap.main -o bloodmap
 
 On Windows, `tools\build.ps1` builds the program and adds the manifest. A plain `blood build` leaves it out, and then a double click shows a console window for a moment.
 
-[AGENTS.md](AGENTS.md) has the layout and the rules, and [UPSTREAM.md](UPSTREAM.md) what came up with Blood itself.
+[CONTRIBUTING.md](CONTRIBUTING.md) says what to run before a pull request and what CI proves. [AGENTS.md](AGENTS.md) has the layout and the rules, and [UPSTREAM.md](UPSTREAM.md) what came up with Blood itself.
 
 Bloodmap talks to ViGEmBus directly instead of through ViGEmClient. That library is C++ and would have to be built and shipped along, while the driver needs only five kinds of request, each a few bytes long, all in its public header.
 
